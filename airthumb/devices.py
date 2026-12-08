@@ -362,9 +362,14 @@ class ADBDevice(DeviceAdapter):
 
     def status(self) -> dict:
         self.ensure_started()
-        manufacturer = self._run("shell", "getprop", "ro.product.manufacturer").strip()
-        model = self._run("shell", "getprop", "ro.product.model").strip()
-        version = self._run("shell", "getprop", "ro.build.version.release").strip()
+        properties = self._run("shell", "getprop")
+        manufacturer = self._property_value(
+            properties, "ro.product.manufacturer"
+        )
+        model = self._property_value(properties, "ro.product.model")
+        version = self._property_value(
+            properties, "ro.build.version.release"
+        )
         return {
             "serial": self.serial,
             "manufacturer": manufacturer,
@@ -456,6 +461,15 @@ class ADBDevice(DeviceAdapter):
             command.extend(["-s", self.serial])
         command.extend(arguments)
         return self._process(command).decode("utf-8", errors="replace")
+
+    @staticmethod
+    def _property_value(properties: str, name: str) -> str:
+        match = re.search(
+            rf"^\[{re.escape(name)}\]: \[(.*)\]$",
+            properties,
+            re.MULTILINE,
+        )
+        return match.group(1).strip() if match else ""
 
     def _process(self, command: list[str]) -> bytes:
         with self._lock:

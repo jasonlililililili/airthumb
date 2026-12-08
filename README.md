@@ -19,10 +19,10 @@ AirThumb 是一個輕量、文字優先的 iOS / Android 手機控制框架。�
 需要 Python 3.11 或以上。
 
 1. 將 `airthumb.example.json` 複製為 `airthumb.json`，再填入本機裝置資料。
-2. 啟動 Daemon：
+2. 啟動獨立背景 Daemon：
 
 ```powershell
-python -m airthumb serve
+python -m airthumb start
 ```
 
 3. 在另一個終端執行：
@@ -38,6 +38,23 @@ python -m airthumb home --device android
 
 Daemon 預設只綁定 `127.0.0.1:18100`。
 
+一般 CLI 指令若遇到 `WinError 10061`，會自動啟動本機 Daemon、等待
+`/healthz` 就緒後重試一次。這適用於正常重新開機、登入後第一次呼叫、
+Daemon 意外退出或開發期間執行 `shutdown` 的情況。
+
+```powershell
+python -m airthumb status
+```
+
+若不希望 CLI 自動啟動，可加入 `--no-auto-start`；亦可在
+`daemon.autoStart` 設為 `false`。
+
+需要保留前景日誌時才使用：
+
+```powershell
+python -m airthumb serve
+```
+
 如果希望使用 `airthumb` 指令而不是 `python -m airthumb`：
 
 ```powershell
@@ -50,7 +67,8 @@ python -m pip install -e .
 {
   "daemon": {
     "host": "127.0.0.1",
-    "port": 18100
+    "port": 18100,
+    "autoStart": true
   },
   "defaultDevice": "iphone",
   "maxElements": 100,
@@ -170,6 +188,7 @@ AirThumb 不會模擬 iPhone 側邊按鈕或生物認證。以下 action 會被 
 ## HTTP API
 
 - `GET /v1/status`
+- `GET /healthz`
 - `GET /v1/devices`
 - `GET /v1/observe?device=iphone`
 - `GET /v1/screenshot?device=iphone`

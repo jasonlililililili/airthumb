@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -36,23 +37,13 @@ class Controller:
 
     def status(self) -> dict:
         devices = {}
-        for name, device in self._devices.items():
-            try:
-                devices[name] = {
-                    "platform": device.platform,
-                    "session": (
-                        getattr(device, "session_id", None)
-                        if device.platform == "ios"
-                        else None
-                    ),
-                    **device.status(),
-                }
-            except DeviceError as exc:
-                devices[name] = {
-                    "platform": device.platform,
-                    "state": "error",
-                    "error": str(exc),
-                }
+        futures = {}
+        with ThreadPoolExecutor(max_workers=len(self._devices)) as executor:
+            for name, device in self._devices.items():
+                futures[executor.submit(self._device_status, name, device)] = name
+            for future in as_completed(futures):
+                name = futures[future]
+                devices[name] = future.result()
         return {
             "state": "ready"
             if all(device.get("state") != "error" for device in devices.values())
@@ -60,6 +51,25 @@ class Controller:
             "defaultDevice": self.default_device,
             "devices": devices,
         }
+
+    @staticmethod
+    def _device_status(name: str, device: DeviceAdapter) -> dict:
+        try:
+            return {
+                "platform": device.platform,
+                "session": (
+                    getattr(device, "session_id", None)
+                    if device.platform == "ios"
+                    else None
+                ),
+                **device.status(),
+            }
+        except DeviceError as exc:
+            return {
+                "platform": device.platform,
+                "state": "error",
+                "error": str(exc),
+            }
 
     def device_config(self, name: str) -> dict:
         try:

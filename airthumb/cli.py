@@ -6,10 +6,17 @@ import os
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 from .config import DEFAULT_CONFIG, load_config
 from .controller import Controller
+from .daemon import (
+    DaemonStartError,
+    daemon_url,
+    is_connection_refused,
+    start_daemon,
+)
 from .server import serve
 
 
@@ -25,6 +32,11 @@ def main() -> None:
     common.add_argument("--url", default=os.environ.get("AIRTHUMB_URL"))
     common.add_argument("--token", default=os.environ.get("AIRTHUMB_TOKEN"))
     common.add_argument("--json", action="store_true", dest="json_output")
+    common.add_argument(
+        "--no-auto-start",
+        action="store_true",
+        help="do not start the local daemon after a connection refusal",
+    )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     subparsers.add_parser(
@@ -37,6 +49,7 @@ def main() -> None:
         "observe",
         "recipes",
         "shutdown",
+        "start",
         "openapi",
     ):
         subparsers.add_parser(command, parents=[common])
@@ -71,7 +84,8 @@ def main() -> None:
     recipe_parser.add_argument("--approve-payment", action="store_true")
     arguments = parser.parse_args()
 
-    config = load_config(arguments.config)
+    config_path = str(Path(arguments.config).resolve())
+    config = load_config(config_path)
     if arguments.command == "serve":
         daemon = config.get("daemon", {})
         host = str(daemon.get("host", "127.0.0.1"))
@@ -82,10 +96,54 @@ def main() -> None:
         serve(controller, host, port, token=token)
         return
 
-    base_url = arguments.url or _default_url(config)
+    base_url = arguments.url or daemon_url(config)
     token = arguments.token or config.get("daemon", {}).get("token")
+    if arguments.command == "start":
+        try:
+            payload = start_daemon(
+                config_path,
+                config,
+                token=token,
+            )
+            print(json.dumps(payload, ensure_ascii=False))
+        except DaemonStartError as exc:
+            print(f"airthumb: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        return
+
     try:
         payload = _run_command(base_url, token, arguments)
+    except urllib.error.URLError as exc:
+        auto_start_allowed = (
+            not arguments.no_auto_start
+            and arguments.command != "shutdown"
+            and arguments.url is None
+            and config.get("daemon", {}).get("autoStart", True)
+            and is_connection_refused(exc)
+        )
+        if not auto_start_allowed:
+            print(f"airthumb: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        try:
+            started = start_daemon(config_path, config, token=token)
+            payload = _run_command(base_url, token, arguments)
+            if isinstance(payload, dict):
+                payload["_daemon"] = started
+        except (DaemonStartError, urllib.error.URLError, ValueError) as retry_error:
+            print(f"airthumb: {retry_error}", file=sys.stderr)
+            raise SystemExit(1) from retry_error
+    except (urllib.error.HTTPError, ValueError) as exc:
+        print(f"airthumb: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    except TimeoutError as exc:
+        print(
+            f"airthumb: daemon request timed out; "
+            f"check 'python -m airthumb status --no-auto-start': {exc}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from exc
+
+    try:
         if arguments.json_output:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
         elif arguments.command == "api-help":
@@ -94,7 +152,7 @@ def main() -> None:
             _print_observation(payload)
         else:
             print(json.dumps(payload, ensure_ascii=False))
-    except (urllib.error.URLError, urllib.error.HTTPError, ValueError) as exc:
+    except ValueError as exc:
         print(f"airthumb: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
 
@@ -249,12 +307,6 @@ def _print_help(help_result: dict) -> None:
         )
     print("Types:")
     print(", ".join(help_result["types"]))
-
-
-def _default_url(config: dict[str, Any]) -> str:
-    daemon = config.get("daemon", {})
-    return f"http://{daemon.get('host', '127.0.0.1')}:{daemon.get('port', 18100)}"
-
 
 if __name__ == "__main__":
     main()

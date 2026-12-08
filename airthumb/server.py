@@ -34,7 +34,16 @@ class AirThumbRequestHandler(BaseHTTPRequestHandler):
             self._authorize()
             parsed = urlsplit(self.path)
             query = parse_qs(parsed.query)
-            if parsed.path == "/v1/status":
+            if parsed.path == "/healthz":
+                self._json(
+                    HTTPStatus.OK,
+                    {
+                        "state": "ready",
+                        "service": "airthumb",
+                        "devices": self.server.controller.device_names,
+                    },
+                )
+            elif parsed.path == "/v1/status":
                 self._json(HTTPStatus.OK, self.server.controller.status())
             elif parsed.path == "/v1/devices":
                 self._json(
