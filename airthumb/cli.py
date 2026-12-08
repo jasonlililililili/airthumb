@@ -31,8 +31,21 @@ def main() -> None:
         "serve", help="run the AirThumb daemon", parents=[common]
     )
 
-    for command in ("devices", "status", "observe", "recipes", "shutdown"):
+    for command in (
+        "devices",
+        "status",
+        "observe",
+        "recipes",
+        "shutdown",
+        "openapi",
+    ):
         subparsers.add_parser(command, parents=[common])
+
+    api_help_parser = subparsers.add_parser("api-help", parents=[common])
+    api_help_parser.add_argument("topic", nargs="?")
+
+    schema_parser = subparsers.add_parser("schema", parents=[common])
+    schema_parser.add_argument("name")
 
     for command in ("tap", "replace", "type"):
         command_parser = subparsers.add_parser(command, parents=[common])
@@ -75,6 +88,8 @@ def main() -> None:
         payload = _run_command(base_url, token, arguments)
         if arguments.json_output:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
+        elif arguments.command == "api-help":
+            _print_help(payload)
         elif arguments.command == "observe":
             _print_observation(payload)
         else:
@@ -93,6 +108,18 @@ def _run_command(
         return _request(base_url, token, "GET", "/v1/devices")
     if arguments.command == "status":
         return _request(base_url, token, "GET", "/v1/status")
+    if arguments.command == "openapi":
+        return _request(base_url, token, "GET", "/openapi.json")
+    if arguments.command == "api-help":
+        suffix = f"/{arguments.topic}" if arguments.topic else ""
+        return _request(base_url, token, "GET", f"/v1/help{suffix}")
+    if arguments.command == "schema":
+        return _request(
+            base_url,
+            token,
+            "GET",
+            f"/v1/schema/{arguments.name}",
+        )
     if arguments.command == "recipes":
         return _request(base_url, token, "GET", "/v1/recipes")
     if arguments.command == "shutdown":
@@ -185,6 +212,43 @@ def _print_observation(observation: dict) -> None:
             f'[{element["index"]}] {element["role"]} '
             f'"{element["text"]}"{value}'
         )
+
+
+def _print_help(help_result: dict) -> None:
+    kind = help_result.get("kind")
+    if kind == "operation":
+        print(f'{help_result["method"]} {help_result["path"]}')
+        print(help_result["summary"])
+        print(f'safety: {help_result["safety"]}')
+        request_type = help_result.get("requestSchema")
+        print(f'request type: {request_type or "none"}')
+        print(f'response type: {help_result["responseSchema"]}')
+        print("example:")
+        print(json.dumps(help_result["example"], ensure_ascii=False, indent=2))
+        return
+    if kind == "type":
+        print(f'type: {help_result["name"]}')
+        if "example" in help_result:
+            print("example:")
+            print(json.dumps(help_result["example"], ensure_ascii=False, indent=2))
+        print("json schema:")
+        print(json.dumps(help_result["schema"], ensure_ascii=False, indent=2))
+        return
+
+    print(
+        f'{help_result["name"]} '
+        f'({help_result["operationCount"]} operations, '
+        f'{help_result["schemaCount"]} types)'
+    )
+    print(f'OpenAPI: {help_result["openapiUrl"]}')
+    print("Operations:")
+    for operation in help_result["operations"]:
+        print(
+            f'- {operation["id"]}: {operation["method"]} {operation["path"]} '
+            f'-> {operation["responseType"]}'
+        )
+    print("Types:")
+    print(", ".join(help_result["types"]))
 
 
 def _default_url(config: dict[str, Any]) -> str:

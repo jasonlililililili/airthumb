@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from .api_spec import help_index, help_topic, openapi_document, schema_help
 from .controller import Controller
 from .errors import AirThumbError, StaleGenerationError
 
@@ -48,6 +49,40 @@ class AirThumbRequestHandler(BaseHTTPRequestHandler):
                     self._query_value(query, "device")
                 )
                 self._json(HTTPStatus.OK, observation.to_dict())
+            elif parsed.path == "/openapi.json":
+                base_url = (
+                    f"http://{self.server.server_address[0]}:"
+                    f"{self.server.server_address[1]}"
+                )
+                self._json(HTTPStatus.OK, openapi_document(base_url))
+            elif parsed.path == "/v1/help":
+                self._json(HTTPStatus.OK, help_index())
+            elif parsed.path.startswith("/v1/help/"):
+                topic = parsed.path.removeprefix("/v1/help/").strip("/")
+                result = help_topic(topic)
+                if result is None:
+                    self._json(
+                        HTTPStatus.NOT_FOUND,
+                        {
+                            "error": "UnknownHelpTopic",
+                            "message": f"No operation or type named '{topic}'",
+                        },
+                    )
+                else:
+                    self._json(HTTPStatus.OK, result)
+            elif parsed.path.startswith("/v1/schema/"):
+                name = parsed.path.removeprefix("/v1/schema/").strip("/")
+                result = schema_help(name)
+                if result is None:
+                    self._json(
+                        HTTPStatus.NOT_FOUND,
+                        {
+                            "error": "UnknownSchema",
+                            "message": f"No schema named '{name}'",
+                        },
+                    )
+                else:
+                    self._json(HTTPStatus.OK, result)
             elif parsed.path == "/v1/screenshot":
                 image = self.server.controller.screenshot(
                     self._query_value(query, "device")

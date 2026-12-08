@@ -181,6 +181,58 @@ AirThumb 不會模擬 iPhone 側邊按鈕或生物認證。以下 action 會被 
 
 MCP layer 應只轉發這些 localhost API，不可自行維護裝置 session 或元素表。
 
+## API Help 與型別查詢
+
+完整 OpenAPI 3.1：
+
+```powershell
+python -m airthumb openapi > openapi.json
+```
+
+查詢 API 索引：
+
+```powershell
+python -m airthumb api-help
+```
+
+查詢單一 operation：
+
+```powershell
+python -m airthumb api-help actions
+python -m airthumb api-help wait
+python -m airthumb api-help recipe-run
+```
+
+查詢單一 request/response type：
+
+```powershell
+python -m airthumb api-help Observation
+python -m airthumb schema ActionsRequest
+python -m airthumb schema Observation
+```
+
+加上 `--json` 可取得穩定的機器可讀輸出：
+
+```powershell
+python -m airthumb api-help actions --json
+python -m airthumb schema Action --json
+```
+
+REST 介面相同：
+
+- `GET /v1/help`
+- `GET /v1/help/{topic}`
+- `GET /v1/schema/{name}`
+- `GET /openapi.json`
+
+每個 operation 都標明：
+
+- HTTP method 與 path
+- request type
+- response type
+- JSON example
+- safety 類別，例如 `read-only`、`mutating`、`payment-guarded`
+
 ## 測試
 
 ```powershell
@@ -196,3 +248,4 @@ python -m unittest discover -s tests -v
 - 文字輸入
 - MJPEG frame 解析
 - Recipe 付款硬閘門
+- OpenAPI operation/type 覆蓋
