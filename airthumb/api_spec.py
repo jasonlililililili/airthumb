@@ -192,9 +192,30 @@ SCHEMAS: dict[str, dict[str, Any]] = {
             },
         ]
     },
+    "TapTarget": {
+        "oneOf": [
+            {"$ref": "#/components/schemas/ElementTarget"},
+            {
+                "type": "object",
+                "required": ["point"],
+                "properties": {"point": {"$ref": "#/components/schemas/Point"}},
+            },
+            {
+                "type": "object",
+                "required": ["visualCell"],
+                "properties": {
+                    "visualCell": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Cell in the daemon's current visual grid region.",
+                    }
+                },
+            },
+        ]
+    },
     "TapAction": {
         "allOf": [
-            {"$ref": "#/components/schemas/ElementTarget"},
+            {"$ref": "#/components/schemas/TapTarget"},
             {
                 "type": "object",
                 "required": ["op"],
@@ -307,6 +328,8 @@ SCHEMAS: dict[str, dict[str, Any]] = {
             "app": {"type": "string"},
             "matched": {"type": "boolean"},
             "generation": {"type": "integer"},
+            "point": {"$ref": "#/components/schemas/Point"},
+            "visualCell": {"type": "integer"},
         },
         "additionalProperties": True,
     },
@@ -375,6 +398,44 @@ SCHEMAS: dict[str, dict[str, Any]] = {
         },
         "additionalProperties": False,
     },
+    "VisualState": {
+        "type": "object",
+        "required": ["device", "grid", "region", "depth", "historyDepth"],
+        "properties": {
+            "device": {"type": "string"},
+            "grid": {"type": "integer", "minimum": 2, "maximum": 5},
+            "region": {
+                "type": "array",
+                "description": "Normalized [x,y,width,height] within the full screen.",
+                "prefixItems": [
+                    {"type": "number", "minimum": 0, "maximum": 1},
+                    {"type": "number", "minimum": 0, "maximum": 1},
+                    {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+                    {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+                ],
+                "minItems": 4,
+                "maxItems": 4,
+            },
+            "depth": {"type": "integer", "minimum": 0},
+            "historyDepth": {"type": "integer", "minimum": 0},
+        },
+        "additionalProperties": False,
+    },
+    "VisualRequest": {
+        "type": "object",
+        "required": ["op"],
+        "properties": {
+            "device": {"type": "string"},
+            "op": {"enum": ["reset", "zoom", "undo"]},
+            "grid": {"type": "integer", "minimum": 2, "maximum": 5, "default": 3},
+            "cell": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Required for zoom and interpreted within the current grid.",
+            },
+        },
+        "additionalProperties": False,
+    },
 }
 
 
@@ -418,11 +479,74 @@ OPERATIONS: list[dict[str, Any]] = [
     {
         "id": "screenshot",
         "method": "GET",
-        "path": "/v1/screenshot?device={device}",
-        "summary": "Return the latest cached JPEG or a platform screenshot fallback.",
+        "path": "/v1/screenshot?device={device}&grid={grid}&region={region}",
+        "summary": "Return a cached screenshot, optionally cropped and overlaid with numbered cells.",
         "responseSchema": "binary:image/jpeg,image/png",
         "safety": "read-only",
-        "example": "GET /v1/screenshot?device=iphone",
+        "parameters": [
+            {"name": "device", "in": "query", "type": "string", "required": False},
+            {
+                "name": "grid",
+                "in": "query",
+                "type": "integer",
+                "required": False,
+                "description": "2-5. Adds numbered square cells.",
+            },
+            {
+                "name": "region",
+                "in": "query",
+                "type": "string",
+                "required": False,
+                "description": "Normalized x,y,width,height; for example 0,0,1,1.",
+            },
+            {
+                "name": "maxEdge",
+                "in": "query",
+                "type": "integer",
+                "required": False,
+            },
+        ],
+        "example": "GET /v1/screenshot?device=iphone&grid=3&region=0,0,1,1",
+    },
+    {
+        "id": "visual-state",
+        "method": "GET",
+        "path": "/v1/visual/state?device={device}",
+        "summary": "Read the current recursive visual-grid region.",
+        "responseSchema": "VisualState",
+        "safety": "read-only",
+        "parameters": [
+            {"name": "device", "in": "query", "type": "string", "required": False},
+        ],
+        "example": "GET /v1/visual/state?device=iphone",
+    },
+    {
+        "id": "visual-control",
+        "method": "POST",
+        "path": "/v1/visual",
+        "summary": "Reset, zoom into, or undo a numbered visual-grid selection.",
+        "requestSchema": "VisualRequest",
+        "responseSchema": "VisualState",
+        "safety": "local-visual-state",
+        "example": {"device": "iphone", "op": "zoom", "cell": 5},
+    },
+    {
+        "id": "visual-screenshot",
+        "method": "GET",
+        "path": "/v1/visual/screenshot?device={device}",
+        "summary": "Return the current zoom region as a numbered grid image.",
+        "responseSchema": "binary:image/jpeg",
+        "safety": "read-only",
+        "parameters": [
+            {"name": "device", "in": "query", "type": "string", "required": False},
+            {
+                "name": "maxEdge",
+                "in": "query",
+                "type": "integer",
+                "required": False,
+            },
+        ],
+        "example": "GET /v1/visual/screenshot?device=iphone",
     },
     {
         "id": "actions",
@@ -434,10 +558,9 @@ OPERATIONS: list[dict[str, Any]] = [
         "safety": "mutating",
         "example": {
             "device": "iphone",
-            "generation": 18,
             "refresh": False,
             "actions": [
-                {"op": "replace", "id": 2, "text": "120"},
+                {"op": "tap", "point": [196, 426]},
             ],
         },
     },
@@ -551,6 +674,14 @@ TYPE_EXAMPLES: dict[str, Any] = {
         "contains": "Manage Octopus",
         "timeoutMs": 15000,
     },
+    "VisualState": {
+        "device": "iphone",
+        "grid": 3,
+        "region": [0.333333, 0.333333, 0.333333, 0.333333],
+        "depth": 1,
+        "historyDepth": 1,
+    },
+    "VisualRequest": {"device": "iphone", "op": "zoom", "cell": 5},
 }
 
 
@@ -649,15 +780,18 @@ def openapi_document(base_url: str = "http://127.0.0.1:18100") -> dict[str, Any]
                     }
                 },
             }
-        if operation["id"] == "observe":
-            openapi_operation["parameters"] = [
-                {
-                    "name": "device",
-                    "in": "query",
-                    "required": False,
-                    "schema": {"type": "string"},
+        if operation.get("parameters"):
+            openapi_operation["parameters"] = []
+            for parameter in operation["parameters"]:
+                item = {
+                    "name": parameter["name"],
+                    "in": parameter["in"],
+                    "required": parameter.get("required", False),
+                    "schema": {"type": parameter.get("type", "string")},
                 }
-            ]
+                if parameter.get("description"):
+                    item["description"] = parameter["description"]
+                openapi_operation["parameters"].append(item)
         if "{" in path:
             parameter_name = path.split("{", 1)[1].split("}", 1)[0]
             openapi_operation.setdefault("parameters", []).append(

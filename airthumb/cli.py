@@ -66,6 +66,35 @@ def main() -> None:
         if command in {"replace", "type"}:
             command_parser.add_argument("text")
 
+    tap_point_parser = subparsers.add_parser("tap-point", parents=[common])
+    tap_point_parser.add_argument("x", type=int)
+    tap_point_parser.add_argument("y", type=int)
+
+    tap_cell_parser = subparsers.add_parser("tap-cell", parents=[common])
+    tap_cell_parser.add_argument("cell", type=int)
+
+    for command in ("visual-state", "visual-undo", "visual-reset"):
+        visual_parser = subparsers.add_parser(command, parents=[common])
+        if command == "visual-reset":
+            visual_parser.add_argument("--grid", type=int, default=3)
+
+    visual_zoom_parser = subparsers.add_parser(
+        "visual-zoom", parents=[common]
+    )
+    visual_zoom_parser.add_argument("cell", type=int)
+
+    screenshot_parser = subparsers.add_parser("screenshot", parents=[common])
+    screenshot_parser.add_argument("--out", required=True)
+    screenshot_parser.add_argument("--grid", type=int)
+    screenshot_parser.add_argument("--region")
+    screenshot_parser.add_argument("--max-edge", type=int, default=960)
+
+    visual_image_parser = subparsers.add_parser(
+        "visual-screenshot", parents=[common]
+    )
+    visual_image_parser.add_argument("--out", required=True)
+    visual_image_parser.add_argument("--max-edge", type=int, default=960)
+
     for command in ("home", "back"):
         subparsers.add_parser(command, parents=[common])
 
@@ -197,6 +226,47 @@ def _run_command(
                 "timeoutMs": arguments.timeout_ms,
             },
         )
+    if arguments.command == "visual-state":
+        query = f"?device={arguments.device}" if arguments.device else ""
+        return _request(
+            base_url,
+            token,
+            "GET",
+            f"/v1/visual/state{query}",
+        )
+    if arguments.command in {"visual-reset", "visual-zoom", "visual-undo"}:
+        operation = arguments.command.removeprefix("visual-")
+        payload: dict[str, Any] = {
+            "op": operation,
+            "device": arguments.device,
+        }
+        if operation == "reset":
+            payload["grid"] = arguments.grid
+        elif operation == "zoom":
+            payload["cell"] = arguments.cell
+        return _request(base_url, token, "POST", "/v1/visual", payload)
+    if arguments.command in {"screenshot", "visual-screenshot"}:
+        query = [f"maxEdge={arguments.max_edge}"]
+        if arguments.device:
+            query.append(f"device={arguments.device}")
+        path = "/v1/visual/screenshot"
+        if arguments.command == "screenshot":
+            path = "/v1/screenshot"
+            if arguments.grid is not None:
+                query.append(f"grid={arguments.grid}")
+            if arguments.region:
+                query.append(f"region={arguments.region}")
+        content, content_type = _download(
+            base_url, token, f"{path}?{'&'.join(query)}"
+        )
+        output_path = Path(arguments.out).resolve()
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(content)
+        return {
+            "path": str(output_path),
+            "bytes": len(content),
+            "contentType": content_type,
+        }
     if arguments.command == "recipe":
         return _request(
             base_url,
@@ -210,10 +280,20 @@ def _run_command(
         )
 
     action: dict[str, Any]
+    refresh = True
     if arguments.command in {"tap", "replace", "type"}:
         action = {"op": arguments.command, "id": arguments.element}
         if arguments.command in {"replace", "type"}:
             action["text"] = arguments.text
+    elif arguments.command == "tap-point":
+        action = {
+            "op": "tap",
+            "point": [arguments.x, arguments.y],
+        }
+        refresh = False
+    elif arguments.command == "tap-cell":
+        action = {"op": "tap", "visualCell": arguments.cell}
+        refresh = False
     elif arguments.command in {"home", "back"}:
         action = {"op": arguments.command}
     elif arguments.command == "swipe":
@@ -228,7 +308,11 @@ def _run_command(
         token,
         "POST",
         "/v1/actions",
-        {"device": arguments.device, "actions": [action]},
+        {
+            "device": arguments.device,
+            "actions": [action],
+            "refresh": refresh,
+        },
     )
 
 
@@ -255,6 +339,26 @@ def _request(
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
         raise ValueError(body or str(exc)) from exc
+
+
+def _download(
+    base_url: str,
+    token: str | None,
+    path: str,
+) -> tuple[bytes, str]:
+    headers = {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(
+        f"{base_url.rstrip('/')}{path}",
+        headers=headers,
+        method="GET",
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return (
+            response.read(),
+            response.headers.get_content_type(),
+        )
 
 
 def _print_observation(observation: dict) -> None:

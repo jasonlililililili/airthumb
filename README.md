@@ -12,7 +12,8 @@ AirThumb 是一個輕量、文字優先的 iOS / Android 手機控制框架。�
 - 每次 `observe` 產生 `generation`，防止使用過期編號誤點。
 - Recipe 先走確定性 selector；只有找不到目標時才需要 AI 介入。
 - 付款、購買或 Apple Pay 操作預設拒絕，必須帶明確的人工批准。
-- 只使用 Python 標準庫；不需要 FastAPI、Redis 或資料庫。
+- Daemon / WDA / ADB 核心只使用 Python 標準庫；僅 Visual Fallback 使用
+  輕量 Pillow，不需要 FastAPI、Redis 或資料庫。
 
 ## 快速開始
 
@@ -120,6 +121,8 @@ CLI 顯示編號和文字；`--json` 才包含 bounds、center 與 selector 資�
 - `swipe up|down|left|right`
 - `wait <text>`
 - `launch <app-id>`
+- `tap-point <x> <y>`
+- `tap-cell <1-9>`
 
 動作批次可直接使用 HTTP API：
 
@@ -140,6 +143,92 @@ CLI 顯示編號和文字；`--json` 才包含 bounds、center 與 selector 資�
 
 設定 `refresh: false` 會保留現有元素快取，避免一次 tap 後再次擷取完整
 `/source`。完成批次並進入新頁面後，再呼叫一次 `observe`。
+
+## 直接座標
+
+`tap` 不依賴 UI Tree 時，可以直接使用裝置 viewport 座標：
+
+```json
+{
+  "device": "iphone",
+  "refresh": false,
+  "actions": [
+    {
+      "op": "tap",
+      "point": [196, 426]
+    }
+  ]
+}
+```
+
+CLI：
+
+```powershell
+python -m airthumb tap-point 196 426 --device iphone
+```
+
+`point` 使用 WDA / ADB 的 viewport 座標，不是 Retina 截圖的像素座標。
+AirThumb 會檢查點是否在目前 viewport 內；若畫面沒有 UI Tree，這個操作也不會先執行 `/source`。
+
+## 九宮格 Visual Fallback
+
+沒有 UI Tree、accessibility label 或 Flutter / Canvas 元件無法辨識時，可用
+遞迴九宮格：
+
+1. 重設 visual state：
+
+```powershell
+python -m airthumb visual-reset --device iphone --grid 3
+```
+
+2. 取得有 1–9 標記的螢幕：
+
+```powershell
+python -m airthumb visual-screenshot --device iphone --out visual.jpg
+```
+
+3. AI 選擇格子後，持續放大：
+
+```powershell
+python -m airthumb visual-zoom 5 --device iphone
+python -m airthumb visual-screenshot --device iphone --out visual-2.jpg
+python -m airthumb visual-zoom 2 --device iphone
+```
+
+4. 格子已覆蓋目標按鈕後，點擊目前格中心：
+
+```powershell
+python -m airthumb tap-cell 5 --device iphone
+```
+
+REST 對應 API：
+
+```text
+POST /v1/visual
+GET  /v1/visual/state?device=iphone
+GET  /v1/visual/screenshot?device=iphone
+```
+
+`VisualRequest`：
+
+```json
+{
+  "device": "iphone",
+  "op": "zoom",
+  "cell": 5
+}
+```
+
+`op` 可為 `reset`、`zoom`、`undo`。`tap-cell` 最終由 Daemon 將正規化區域
+轉換成 viewport 座標，不需要 AI 直接計算 Retina 像素。
+
+也可對單次完整截圖加格線或指定 normalized region：
+
+```text
+GET /v1/screenshot?device=iphone&grid=3
+GET /v1/screenshot?device=iphone&grid=3&region=0,0,0.5,0.5
+GET /v1/screenshot?device=iphone&maxEdge=960
+```
 
 ## Recipe
 

@@ -105,6 +105,33 @@ class ControllerTests(unittest.TestCase):
 
         self.assertEqual([(150, 225)], self.device.taps)
 
+    def test_direct_point_tap_does_not_require_ui_tree_observation(self):
+        self.controller.perform_actions(
+            {
+                "actions": [{"op": "tap", "point": [196, 426]}],
+                "refresh": False,
+            }
+        )
+
+        self.assertEqual([(196, 426)], self.device.taps)
+        self.assertNotIn("test", self.controller._observations)
+
+    def test_visual_grid_zoom_maps_cell_to_viewport_point(self):
+        self.controller.visual_reset("test", 3)
+        self.controller.visual_zoom("test", 5)
+
+        self.controller.perform_actions(
+            {
+                "actions": [{"op": "tap", "visualCell": 5}],
+                "refresh": False,
+            }
+        )
+
+        self.assertEqual([(196, 426)], self.device.taps)
+        state = self.controller.visual_state("test")
+        self.assertEqual(1, state["depth"])
+        self.assertEqual(1, state["historyDepth"])
+
     def test_stale_generation_is_rejected(self):
         observation = self.controller.observe()
 

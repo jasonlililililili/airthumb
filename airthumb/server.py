@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 from .api_spec import help_index, help_topic, openapi_document, schema_help
 from .controller import Controller
 from .errors import AirThumbError, StaleGenerationError
+from .visual import parse_region
 
 
 class AirThumbServer(ThreadingHTTPServer):
@@ -93,19 +94,40 @@ class AirThumbRequestHandler(BaseHTTPRequestHandler):
                 else:
                     self._json(HTTPStatus.OK, result)
             elif parsed.path == "/v1/screenshot":
+                grid_value = self._query_value(query, "grid")
+                region = parse_region(self._query_value(query, "region"))
                 image = self.server.controller.screenshot(
-                    self._query_value(query, "device")
+                    self._query_value(query, "device"),
+                    region=region,
+                    grid=int(grid_value) if grid_value else None,
+                    max_edge=self._query_optional_int(query, "maxEdge"),
                 )
-                self.send_response(HTTPStatus.OK)
-                content_type = (
-                    "image/jpeg"
-                    if image.startswith(b"\xff\xd8")
-                    else "image/png"
+                self._image(HTTPStatus.OK, image)
+            elif parsed.path == "/v1/visual/state":
+                self._json(
+                    HTTPStatus.OK,
+                    self.server.controller.visual_state(
+                        self._query_value(query, "device")
+                    ),
                 )
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(image)))
-                self.end_headers()
-                self.wfile.write(image)
+            elif parsed.path == "/v1/visual/screenshot":
+                device = self._query_value(query, "device")
+                state = self.server.controller.visual_state(device)
+                image = self.server.controller.visual_screenshot(
+                    device,
+                    max_edge=self._query_int(query, "maxEdge", 960),
+                )
+                self._image(
+                    HTTPStatus.OK,
+                    image,
+                    {
+                        "X-AirThumb-Visual-Grid": str(state["grid"]),
+                        "X-AirThumb-Visual-Depth": str(state["depth"]),
+                        "X-AirThumb-Visual-Region": ",".join(
+                            str(value) for value in state["region"]
+                        ),
+                    },
+                )
             elif parsed.path == "/v1/recipes":
                 self._json(
                     HTTPStatus.OK,
@@ -134,6 +156,24 @@ class AirThumbRequestHandler(BaseHTTPRequestHandler):
                     timeout_ms,
                 )
                 self._json(HTTPStatus.OK, observation.to_dict())
+            elif parsed.path == "/v1/visual":
+                operation = str(payload.pop("op", "")).casefold()
+                device = payload.pop("device", None)
+                if operation == "reset":
+                    result = self.server.controller.visual_reset(
+                        device, int(payload.get("grid", 3))
+                    )
+                elif operation == "zoom":
+                    if "cell" not in payload:
+                        raise ValueError("Visual zoom requires 'cell'")
+                    result = self.server.controller.visual_zoom(
+                        device, int(payload["cell"])
+                    )
+                elif operation == "undo":
+                    result = self.server.controller.visual_undo(device)
+                else:
+                    raise ValueError("Visual op must be reset, zoom, or undo")
+                self._json(HTTPStatus.OK, result)
             elif parsed.path.startswith("/v1/recipes/"):
                 name = parsed.path.removeprefix("/v1/recipes/").strip("/")
                 self._json(
@@ -177,6 +217,25 @@ class AirThumbRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(encoded)
 
+    def _image(
+        self,
+        status: int,
+        image: bytes,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self.send_response(status)
+        content_type = (
+            "image/jpeg"
+            if image.startswith(b"\xff\xd8")
+            else "image/png"
+        )
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(image)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(image)
+
     def _handle_error(self, exc: Exception) -> None:
         if isinstance(exc, PermissionError):
             status = HTTPStatus.UNAUTHORIZED
@@ -194,6 +253,25 @@ class AirThumbRequestHandler(BaseHTTPRequestHandler):
     def _query_value(query: dict[str, list[str]], name: str) -> str | None:
         values = query.get(name)
         return values[0] if values else None
+
+    @staticmethod
+    def _query_int(
+        query: dict[str, list[str]], name: str, default: int
+    ) -> int:
+        values = query.get(name)
+        if not values:
+            return default
+        try:
+            return int(values[0])
+        except ValueError as exc:
+            raise ValueError(f"{name} must be an integer") from exc
+
+    @staticmethod
+    def _query_optional_int(
+        query: dict[str, list[str]], name: str
+    ) -> int | None:
+        values = query.get(name)
+        return int(values[0]) if values else None
 
 
 def serve(

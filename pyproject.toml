@@ -7,7 +7,7 @@ name = "airthumb"
 version = "0.1.0"
 description = "A lightweight daemon for controlling iOS and Android devices through one text-first API."
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["Pillow>=10,<13"]
 
 [project.scripts]
 airthumb = "airthumb.cli:main"

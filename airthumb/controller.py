@@ -11,6 +11,7 @@ from .errors import DeviceError, PolicyError, StaleGenerationError
 from .models import Element, Observation
 from .pruner import prune_source, screen_key
 from .recipes import enforce_action_policy, list_recipes, load_recipe
+from .visual import Region, VisualState, render_grid
 
 
 class Controller:
@@ -29,6 +30,7 @@ class Controller:
         self._generations: dict[str, int] = {
             name: 0 for name in self._devices
         }
+        self._visual_states: dict[str, VisualState] = {}
         self._lock = threading.RLock()
 
     @property
@@ -114,9 +116,21 @@ class Controller:
             raise DeviceError("'actions' must be a non-empty list")
 
         expected_generation = payload.get("generation")
-        if expected_generation is not None:
+        uses_element_map = any(
+            isinstance(action, dict)
+            and (
+                "id" in action
+                or "selector" in action
+                or (
+                    str(action.get("op") or "") in {"type", "replace"}
+                    and "point" not in action
+                )
+            )
+            for action in actions
+        )
+        if expected_generation is not None and uses_element_map:
             self._ensure_current_generation(name, int(expected_generation))
-        elif name not in self._observations:
+        elif uses_element_map and name not in self._observations:
             self.observe(name)
 
         results = []
@@ -125,9 +139,26 @@ class Controller:
                 raise DeviceError("Every action must be an object")
             operation = str(action.get("op") or "")
             if operation == "tap":
-                element = self._element(name, action)
-                device.tap(*element.center)
-                results.append({"op": "tap", "element": element.index})
+                if "point" in action:
+                    point = self._device_point(device, action["point"])
+                    device.tap(*point)
+                    results.append({"op": "tap", "point": list(point)})
+                elif "visualCell" in action:
+                    point = self.visual_cell_point(
+                        name, int(action["visualCell"])
+                    )
+                    device.tap(*point)
+                    results.append(
+                        {
+                            "op": "tap",
+                            "visualCell": int(action["visualCell"]),
+                            "point": list(point),
+                        }
+                    )
+                else:
+                    element = self._element(name, action)
+                    device.tap(*element.center)
+                    results.append({"op": "tap", "element": element.index})
             elif operation in {"type", "replace"}:
                 element = self._element(name, action)
                 text = str(action.get("text", ""))
@@ -192,11 +223,77 @@ class Controller:
             f"Wait condition was not met within {timeout_ms}ms (screen {summary})"
         )
 
-    def screenshot(self, device_name: str | None = None) -> bytes:
+    def screenshot(
+        self,
+        device_name: str | None = None,
+        region: Region | None = None,
+        grid: int | None = None,
+        max_edge: int | None = None,
+    ) -> bytes:
         name = self._resolve_device_name(device_name)
         device = self._devices[name]
         device.ensure_started()
-        return device.screenshot()
+        image = device.screenshot()
+        if region is None and grid is None and max_edge is None:
+            return image
+        return render_grid(
+            image,
+            region=region or (0.0, 0.0, 1.0, 1.0),
+            grid=grid,
+            max_edge=max_edge or 960,
+        )
+
+    def visual_state(self, device_name: str | None = None) -> dict:
+        name = self._resolve_device_name(device_name)
+        return self._visual(name).to_dict()
+
+    def visual_reset(
+        self, device_name: str | None = None, grid: int = 3
+    ) -> dict:
+        name = self._resolve_device_name(device_name)
+        state = self._visual(name)
+        state.reset(grid)
+        return state.to_dict()
+
+    def visual_zoom(
+        self, device_name: str | None, cell: int
+    ) -> dict:
+        name = self._resolve_device_name(device_name)
+        state = self._visual(name)
+        state.zoom(cell)
+        return state.to_dict()
+
+    def visual_undo(self, device_name: str | None = None) -> dict:
+        name = self._resolve_device_name(device_name)
+        state = self._visual(name)
+        state.undo()
+        return state.to_dict()
+
+    def visual_screenshot(
+        self,
+        device_name: str | None = None,
+        max_edge: int = 960,
+    ) -> bytes:
+        name = self._resolve_device_name(device_name)
+        state = self._visual(name)
+        device = self._devices[name]
+        device.ensure_started()
+        return render_grid(
+            device.screenshot(),
+            region=state.region,
+            grid=state.grid,
+            max_edge=max_edge,
+        )
+
+    def visual_cell_point(
+        self, device_name: str | None, cell: int
+    ) -> tuple[int, int]:
+        name = self._resolve_device_name(device_name)
+        device = self._devices[name]
+        viewport = device.viewport()
+        if viewport is None:
+            raise DeviceError("Cannot convert visual cell without device viewport")
+        return self._visual(name).cell_point(cell, viewport)
 
     def recipes(self) -> list[str]:
         return list_recipes(self.recipe_directory)
@@ -341,8 +438,28 @@ class Controller:
     @staticmethod
     def _point(value: Any) -> tuple[int, int]:
         if not isinstance(value, list) or len(value) != 2:
-            raise DeviceError("Swipe points must be [x, y]")
+            raise DeviceError("Points must be [x, y]")
         return int(value[0]), int(value[1])
+
+    def _visual(self, name: str) -> VisualState:
+        if name not in self._visual_states:
+            self._visual_states[name] = VisualState(device=name)
+        return self._visual_states[name]
+
+    def _device_point(
+        self, device: DeviceAdapter, value: Any
+    ) -> tuple[int, int]:
+        point = self._point(value)
+        viewport = device.viewport()
+        if viewport is None:
+            return point
+        x, y = point
+        width, height = viewport
+        if x < 0 or y < 0 or x >= width or y >= height:
+            raise DeviceError(
+                f"Point {point} is outside viewport {viewport}"
+            )
+        return point
 
     @staticmethod
     def _matches(observation: Observation, predicate: dict[str, Any]) -> bool:
