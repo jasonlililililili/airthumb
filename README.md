@@ -1,1 +1,198 @@
-AIRTHUMB
+# AirThumb
+
+AirThumb 是一個輕量、文字優先的 iOS / Android 手機控制框架。它讓 AI 和 CLI
+操作「編號後的可互動元素」，而不是逐步傳送高解析度截圖並猜測座標。
+
+核心設計：
+
+- 常駐 Daemon 維持 WDA session、元素編號表與 iOS MJPEG 最新畫面。
+- iPhone 使用 WebDriverAgent。
+- Android 使用 ADB host daemon 與 `uiautomator`。
+- 原始 UI Tree 只在本地解析；對外只輸出剪枝後的短清單。
+- 每次 `observe` 產生 `generation`，防止使用過期編號誤點。
+- Recipe 先走確定性 selector；只有找不到目標時才需要 AI 介入。
+- 付款、購買或 Apple Pay 操作預設拒絕，必須帶明確的人工批准。
+- 只使用 Python 標準庫；不需要 FastAPI、Redis 或資料庫。
+
+## 快速開始
+
+需要 Python 3.11 或以上。
+
+1. 將 `airthumb.example.json` 複製為 `airthumb.json`，再填入本機裝置資料。
+2. 啟動 Daemon：
+
+```powershell
+python -m airthumb serve
+```
+
+3. 在另一個終端執行：
+
+```powershell
+python -m airthumb status --json
+python -m airthumb observe --device iphone
+python -m airthumb observe --device android
+python -m airthumb tap 5 --device iphone
+python -m airthumb replace 8 "120" --device iphone
+python -m airthumb home --device android
+```
+
+Daemon 預設只綁定 `127.0.0.1:18100`。
+
+如果希望使用 `airthumb` 指令而不是 `python -m airthumb`：
+
+```powershell
+python -m pip install -e .
+```
+
+## 設定
+
+```json
+{
+  "daemon": {
+    "host": "127.0.0.1",
+    "port": 18100
+  },
+  "defaultDevice": "iphone",
+  "maxElements": 100,
+  "devices": {
+    "iphone": {
+      "type": "wda",
+      "baseUrl": "http://192.0.2.10:8100",
+      "mjpegUrl": "http://192.0.2.10:9100",
+      "snapshotMaxDepth": 25
+    },
+    "android": {
+      "type": "adb",
+      "serial": "192.0.2.20:5555",
+      "adbPath": "adb"
+    }
+  }
+}
+```
+
+`mjpegUrl` 可省略。沒有可用的 MJPEG server 時，AirThumb 會回退至 WDA
+`/screenshot`，不影響 UI Tree 操作。
+
+如需增加本機存取權杖，可在 `daemon.token` 設定字串；CLI 可用
+`--token` 或 `AIRTHUMB_TOKEN` 傳入。
+
+## Observe 輸出
+
+`observe` 回傳短清單與每一項的中心座標快取：
+
+```text
+device=iphone app=com.octopuscards.octopus generation=18 screen=a13f2bcae1d0
+[1] Button "Close"
+[2] TextField "Top-up amount" value="120"
+[3] StaticText "HKD 170.0"
+[4] Button "用Apple Pay付款"
+```
+
+CLI 顯示編號和文字；`--json` 才包含 bounds、center 與 selector 資訊。
+
+## 動作
+
+可執行的操作：
+
+- `tap <id>`
+- `type <id> <text>`
+- `replace <id> <text>`
+- `home`
+- `back`
+- `swipe up|down|left|right`
+- `wait <text>`
+- `launch <app-id>`
+
+動作批次可直接使用 HTTP API：
+
+```json
+{
+  "device": "iphone",
+  "generation": 18,
+  "refresh": false,
+  "actions": [
+    {
+      "op": "replace",
+      "id": 2,
+      "text": "120"
+    }
+  ]
+}
+```
+
+設定 `refresh: false` 會保留現有元素快取，避免一次 tap 後再次擷取完整
+`/source`。完成批次並進入新頁面後，再呼叫一次 `observe`。
+
+## Recipe
+
+Recipe 放在 `recipes/*.json`：
+
+```json
+{
+  "id": "return-home",
+  "steps": [
+    {
+      "op": "home",
+      "refresh": true
+    }
+  ]
+}
+```
+
+列出與執行：
+
+```powershell
+python -m airthumb recipes
+python -m airthumb recipe return-home --device android
+```
+
+Selector 優先使用文字、accessibility label、resource ID、type 或 ancestor
+資訊，不建議保存絕對座標。
+
+## 付款安全
+
+AirThumb 不會模擬 iPhone 側邊按鈕或生物認證。以下 action 會被 policy
+阻擋，除非 API 明確傳入 `approvePayment: true`：
+
+- 風險標記為 `payment`、`purchase` 或 `financial`
+- `requiresHumanApproval: true`
+- selector / label 包含 Apple Pay、Payment、付款、支付等內容
+
+建議流程：
+
+1. AI 建立付款面板。
+2. Daemon 重新讀取付款對象、貨幣、金額與卡片尾號。
+3. 如與預期不符立即停止。
+4. 使用者明確批准。
+5. 由使用者完成實體按鈕與生物認證。
+6. Daemon 只查詢結果，不重複提交。
+
+## HTTP API
+
+- `GET /v1/status`
+- `GET /v1/devices`
+- `GET /v1/observe?device=iphone`
+- `GET /v1/screenshot?device=iphone`
+- `POST /v1/actions`
+- `POST /v1/wait`
+- `GET /v1/recipes`
+- `POST /v1/recipes/{name}`
+- `POST /v1/shutdown`
+
+MCP layer 應只轉發這些 localhost API，不可自行維護裝置 session 或元素表。
+
+## 測試
+
+```powershell
+python -m compileall -q airthumb tests
+python -m unittest discover -s tests -v
+```
+
+目前測試涵蓋：
+
+- iOS / Android UI Tree 剪枝
+- 元素編號與中心點
+- stale generation 拒絕
+- 文字輸入
+- MJPEG frame 解析
+- Recipe 付款硬閘門

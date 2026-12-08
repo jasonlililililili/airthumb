@@ -1,0 +1,24 @@
+{
+  "daemon": {
+    "host": "127.0.0.1",
+    "port": 18100
+  },
+  "defaultDevice": "iphone",
+  "maxElements": 100,
+  "snapshotMaxDepth": 25,
+  "recipeDirectory": "recipes",
+  "devices": {
+    "iphone": {
+      "type": "wda",
+      "baseUrl": "http://192.0.2.10:8100",
+      "mjpegUrl": "http://192.0.2.10:9100",
+      "snapshotMaxDepth": 25,
+      "bundleId": "com.example.app"
+    },
+    "android": {
+      "type": "adb",
+      "serial": "192.0.2.20:5555",
+      "adbPath": "adb"
+    }
+  }
+}

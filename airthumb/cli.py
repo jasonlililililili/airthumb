@@ -1,0 +1,196 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from typing import Any
+
+from .config import DEFAULT_CONFIG, load_config
+from .controller import Controller
+from .server import serve
+
+
+def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(prog="airthumb")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--config", default=DEFAULT_CONFIG)
+    common.add_argument("--device")
+    common.add_argument("--url", default=os.environ.get("AIRTHUMB_URL"))
+    common.add_argument("--token", default=os.environ.get("AIRTHUMB_TOKEN"))
+    common.add_argument("--json", action="store_true", dest="json_output")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser(
+        "serve", help="run the AirThumb daemon", parents=[common]
+    )
+
+    for command in ("devices", "status", "observe", "recipes", "shutdown"):
+        subparsers.add_parser(command, parents=[common])
+
+    for command in ("tap", "replace", "type"):
+        command_parser = subparsers.add_parser(command, parents=[common])
+        command_parser.add_argument("element", type=int)
+        if command in {"replace", "type"}:
+            command_parser.add_argument("text")
+
+    for command in ("home", "back"):
+        subparsers.add_parser(command, parents=[common])
+
+    swipe_parser = subparsers.add_parser("swipe", parents=[common])
+    swipe_parser.add_argument("direction", choices=["up", "down", "left", "right"])
+
+    wait_parser = subparsers.add_parser("wait", parents=[common])
+    wait_parser.add_argument("text")
+    wait_parser.add_argument("--timeout-ms", type=int, default=10000)
+
+    launch_parser = subparsers.add_parser("launch", parents=[common])
+    launch_parser.add_argument("app")
+
+    recipe_parser = subparsers.add_parser("recipe", parents=[common])
+    recipe_parser.add_argument("name")
+    recipe_parser.add_argument("--approve-payment", action="store_true")
+    arguments = parser.parse_args()
+
+    config = load_config(arguments.config)
+    if arguments.command == "serve":
+        daemon = config.get("daemon", {})
+        host = str(daemon.get("host", "127.0.0.1"))
+        port = int(daemon.get("port", 18100))
+        token = arguments.token or daemon.get("token")
+        controller = Controller(config)
+        print(f"AirThumb listening on http://{host}:{port}", flush=True)
+        serve(controller, host, port, token=token)
+        return
+
+    base_url = arguments.url or _default_url(config)
+    token = arguments.token or config.get("daemon", {}).get("token")
+    try:
+        payload = _run_command(base_url, token, arguments)
+        if arguments.json_output:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        elif arguments.command == "observe":
+            _print_observation(payload)
+        else:
+            print(json.dumps(payload, ensure_ascii=False))
+    except (urllib.error.URLError, urllib.error.HTTPError, ValueError) as exc:
+        print(f"airthumb: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+
+
+def _run_command(
+    base_url: str,
+    token: str | None,
+    arguments: argparse.Namespace,
+) -> dict:
+    if arguments.command == "devices":
+        return _request(base_url, token, "GET", "/v1/devices")
+    if arguments.command == "status":
+        return _request(base_url, token, "GET", "/v1/status")
+    if arguments.command == "recipes":
+        return _request(base_url, token, "GET", "/v1/recipes")
+    if arguments.command == "shutdown":
+        return _request(base_url, token, "POST", "/v1/shutdown", {})
+    if arguments.command == "observe":
+        query = f"?device={arguments.device}" if arguments.device else ""
+        return _request(base_url, token, "GET", f"/v1/observe{query}")
+    if arguments.command == "wait":
+        return _request(
+            base_url,
+            token,
+            "POST",
+            "/v1/wait",
+            {
+                "device": arguments.device,
+                "contains": arguments.text,
+                "timeoutMs": arguments.timeout_ms,
+            },
+        )
+    if arguments.command == "recipe":
+        return _request(
+            base_url,
+            token,
+            "POST",
+            f"/v1/recipes/{arguments.name}",
+            {
+                "device": arguments.device,
+                "approvePayment": arguments.approve_payment,
+            },
+        )
+
+    action: dict[str, Any]
+    if arguments.command in {"tap", "replace", "type"}:
+        action = {"op": arguments.command, "id": arguments.element}
+        if arguments.command in {"replace", "type"}:
+            action["text"] = arguments.text
+    elif arguments.command in {"home", "back"}:
+        action = {"op": arguments.command}
+    elif arguments.command == "swipe":
+        action = {"op": "swipe", "direction": arguments.direction}
+    elif arguments.command == "launch":
+        action = {"op": "launch", "app": arguments.app}
+    else:
+        raise ValueError(f"Unsupported command: {arguments.command}")
+
+    return _request(
+        base_url,
+        token,
+        "POST",
+        "/v1/actions",
+        {"device": arguments.device, "actions": [action]},
+    )
+
+
+def _request(
+    base_url: str,
+    token: str | None,
+    method: str,
+    path: str,
+    payload: dict | None = None,
+) -> dict:
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    request = urllib.request.Request(
+        f"{base_url.rstrip('/')}{path}",
+        data=data,
+        headers=headers,
+        method=method,
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        raise ValueError(body or str(exc)) from exc
+
+
+def _print_observation(observation: dict) -> None:
+    print(
+        f"device={observation['device']} "
+        f"app={observation.get('app') or '-'} "
+        f"generation={observation['generation']} "
+        f"screen={observation['screenKey']}"
+    )
+    for element in observation["elements"]:
+        value = f' value="{element["value"]}"' if element.get("value") else ""
+        print(
+            f'[{element["index"]}] {element["role"]} '
+            f'"{element["text"]}"{value}'
+        )
+
+
+def _default_url(config: dict[str, Any]) -> str:
+    daemon = config.get("daemon", {})
+    return f"http://{daemon.get('host', '127.0.0.1')}:{daemon.get('port', 18100)}"
+
+
+if __name__ == "__main__":
+    main()

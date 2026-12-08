@@ -1,0 +1,485 @@
+from __future__ import annotations
+
+import base64
+import http.client
+import json
+import re
+import shlex
+import subprocess
+import threading
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from .errors import DeviceError
+from .mjpeg import MJPEGStream
+from .models import Element
+
+
+class DeviceAdapter:
+    platform = "unknown"
+
+    def __init__(self, name: str, config: dict[str, Any]):
+        self.name = name
+        self.config = config
+
+    def ensure_started(self) -> None:
+        raise NotImplementedError
+
+    def status(self) -> dict:
+        raise NotImplementedError
+
+    def source(self) -> Any:
+        raise NotImplementedError
+
+    def active_app(self) -> str:
+        raise NotImplementedError
+
+    def viewport(self) -> tuple[int, int] | None:
+        raise NotImplementedError
+
+    def screenshot(self) -> bytes:
+        raise NotImplementedError
+
+    def tap(self, x: int, y: int) -> None:
+        raise NotImplementedError
+
+    def type_into(self, element: Element, text: str) -> None:
+        raise NotImplementedError
+
+    def clear_and_type(self, element: Element, text: str) -> None:
+        self.type_into(element, text)
+
+    def swipe(self, start: tuple[int, int], end: tuple[int, int]) -> None:
+        raise NotImplementedError
+
+    def home(self) -> None:
+        raise NotImplementedError
+
+    def back(self) -> None:
+        raise NotImplementedError
+
+    def launch(self, bundle_or_package: str) -> None:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        return
+
+
+class WDADevice(DeviceAdapter):
+    platform = "ios"
+
+    def __init__(self, name: str, config: dict[str, Any]):
+        super().__init__(name, config)
+        base_url = config["baseUrl"]
+        parsed = urlsplit(base_url)
+        if not parsed.hostname:
+            raise DeviceError(f"Invalid WDA base URL: {base_url}")
+
+        self.host = parsed.hostname
+        self.port = parsed.port or (443 if parsed.scheme == "https" else 8100)
+        self.secure = parsed.scheme == "https"
+        self.timeout = float(config.get("timeout", 20))
+        self._connection: http.client.HTTPConnection | None = None
+        self._session_id: str | None = None
+        self._lock = threading.RLock()
+        mjpeg_url = config.get("mjpegUrl")
+        self._mjpeg = MJPEGStream(str(mjpeg_url)) if mjpeg_url else None
+
+    def ensure_started(self) -> None:
+        with self._lock:
+            self.status()
+            if self._session_id:
+                return
+            response = self._request(
+                "POST",
+                "/session",
+                {
+                    "capabilities": {
+                        "alwaysMatch": {},
+                        "firstMatch": [{}],
+                    }
+                },
+            )
+            self._session_id = response.get("sessionId") or response.get("value", {}).get(
+                "sessionId"
+            )
+            if not self._session_id:
+                raise DeviceError(f"WDA did not return a session id: {response}")
+            self._apply_session_settings()
+            if self._mjpeg:
+                self._mjpeg.start()
+
+    def status(self) -> dict:
+        response = self._request("GET", "/status")
+        if self._mjpeg:
+            mjpeg_status = self._mjpeg.status()
+            response["airthumb"] = {
+                "mjpeg": {
+                    "connected": mjpeg_status.connected,
+                    "frames": mjpeg_status.frames,
+                    "ageMs": mjpeg_status.age_ms,
+                }
+            }
+        return response
+
+    def source(self) -> Any:
+        self.ensure_started()
+        return self._request(
+            "GET",
+            f"/session/{self._session_id}/source?format=json&scope=App",
+        )
+
+    def active_app(self) -> str:
+        self.ensure_started()
+        response = self._request(
+            "GET", f"/session/{self._session_id}/wda/activeAppInfo"
+        )
+        value = response.get("value") or {}
+        return str(value.get("bundleId") or value.get("name") or "")
+
+    def viewport(self) -> tuple[int, int] | None:
+        self.ensure_started()
+        response = self._request(
+            "GET", f"/session/{self._session_id}/window/size"
+        )
+        value = response.get("value") or {}
+        width = value.get("width")
+        height = value.get("height")
+        if isinstance(width, (int, float)) and isinstance(height, (int, float)):
+            return int(width), int(height)
+        return None
+
+    def screenshot(self) -> bytes:
+        if self._mjpeg:
+            frame = self._mjpeg.latest_frame()
+            if frame:
+                return frame
+        self.ensure_started()
+        response = self._request("GET", f"/session/{self._session_id}/screenshot")
+        encoded = response.get("value")
+        if not isinstance(encoded, str):
+            raise DeviceError("WDA screenshot response did not contain base64 data")
+        try:
+            return base64.b64decode(encoded)
+        except ValueError as exc:
+            raise DeviceError("WDA returned invalid screenshot data") from exc
+
+    def tap(self, x: int, y: int) -> None:
+        self.ensure_started()
+        self._request(
+            "POST",
+            f"/session/{self._session_id}/wda/tap",
+            {"x": x, "y": y},
+        )
+
+    def type_into(self, element: Element, text: str) -> None:
+        self.clear_and_type(element, text)
+
+    def clear_and_type(self, element: Element, text: str) -> None:
+        self.ensure_started()
+        wda_element_id = self._find_element_id(element)
+        if wda_element_id:
+            self._request(
+                "POST",
+                f"/session/{self._session_id}/element/{wda_element_id}/clear",
+            )
+            self._request(
+                "POST",
+                f"/session/{self._session_id}/element/{wda_element_id}/value",
+                {"value": [text]},
+            )
+            return
+
+        x, y = element.center
+        self.tap(x, y)
+        self._request(
+            "POST",
+            f"/session/{self._session_id}/wda/keys",
+            {"value": list(text)},
+        )
+
+    def swipe(self, start: tuple[int, int], end: tuple[int, int]) -> None:
+        self.ensure_started()
+        self._request(
+            "POST",
+            f"/session/{self._session_id}/wda/dragfromtoforduration",
+            {
+                "fromX": start[0],
+                "fromY": start[1],
+                "toX": end[0],
+                "toY": end[1],
+                "duration": 0.25,
+            },
+        )
+
+    def home(self) -> None:
+        self.ensure_started()
+        self._request(
+            "POST",
+            f"/session/{self._session_id}/wda/pressButton",
+            {"name": "home"},
+        )
+
+    def back(self) -> None:
+        viewport = self.viewport() or (393, 852)
+        y = int(viewport[1] * 0.5)
+        self.swipe((5, y), (130, y))
+
+    def launch(self, bundle_or_package: str) -> None:
+        self.ensure_started()
+        self._request(
+            "POST",
+            f"/session/{self._session_id}/wda/apps/launch",
+            {"bundleId": bundle_or_package},
+        )
+
+    def close(self) -> None:
+        with self._lock:
+            if self._session_id:
+                try:
+                    self._request(
+                        "DELETE", f"/session/{self._session_id}"
+                    )
+                except DeviceError:
+                    pass
+                self._session_id = None
+            if self._mjpeg:
+                self._mjpeg.close()
+            self._disconnect()
+
+    @property
+    def session_id(self) -> str | None:
+        return self._session_id
+
+    def _find_element_id(self, element: Element) -> str | None:
+        selectors = [element.name, element.label]
+        for selector in selectors:
+            if not selector:
+                continue
+            for using, value in (
+                ("accessibility id", selector),
+                ("predicate string", f'label == "{selector}"'),
+            ):
+                try:
+                    response = self._request(
+                        "POST",
+                        f"/session/{self._session_id}/element",
+                        {"using": using, "value": value},
+                    )
+                except DeviceError:
+                    continue
+                response_value = response.get("value") or {}
+                if not isinstance(response_value, dict):
+                    continue
+                element_id = response_value.get(
+                    "element-6066-11e4-a52e-4f735466cecf"
+                ) or response_value.get("ELEMENT")
+                if element_id:
+                    return str(element_id)
+        return None
+
+    def _apply_session_settings(self) -> None:
+        snapshot_max_depth = self.config.get("snapshotMaxDepth")
+        if snapshot_max_depth is None:
+            return
+        self._request(
+            "POST",
+            f"/session/{self._session_id}/appium/settings",
+            {"settings": {"snapshotMaxDepth": int(snapshot_max_depth)}},
+        )
+
+    def _request(
+        self, method: str, path: str, body: dict | None = None
+    ) -> dict:
+        with self._lock:
+            encoded_body = (
+                json.dumps(body, ensure_ascii=False).encode("utf-8")
+                if body is not None
+                else None
+            )
+            headers = {"Content-Type": "application/json"} if body is not None else {}
+            for attempt in range(2):
+                connection = self._connection_or_new()
+                try:
+                    connection.request(method, path, body=encoded_body, headers=headers)
+                    response = connection.getresponse()
+                    payload = response.read()
+                    decoded = json.loads(payload.decode("utf-8") or "{}")
+                    if response.status >= 400:
+                        value = decoded.get("value") or {}
+                        message = (
+                            value.get("message")
+                            if isinstance(value, dict)
+                            else str(value)
+                        )
+                        raise DeviceError(
+                            f"WDA {method} {path} failed ({response.status}): {message}"
+                        )
+                    return decoded
+                except DeviceError:
+                    raise
+                except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
+                    self._disconnect()
+                    if attempt == 1:
+                        raise DeviceError(
+                            f"WDA request failed for {method} {path}: {exc}"
+                        ) from exc
+            raise DeviceError(f"WDA request failed for {method} {path}")
+
+    def _connection_or_new(self) -> http.client.HTTPConnection:
+        if self._connection is None:
+            connection_type = (
+                http.client.HTTPSConnection
+                if self.secure
+                else http.client.HTTPConnection
+            )
+            self._connection = connection_type(
+                self.host, self.port, timeout=self.timeout
+            )
+        return self._connection
+
+    def _disconnect(self) -> None:
+        if self._connection is not None:
+            self._connection.close()
+            self._connection = None
+
+
+class ADBDevice(DeviceAdapter):
+    platform = "android"
+
+    def __init__(self, name: str, config: dict[str, Any]):
+        super().__init__(name, config)
+        self.adb_path = str(config.get("adbPath", "adb"))
+        self.serial = str(config["serial"])
+        self.timeout = float(config.get("timeout", 20))
+        self._lock = threading.RLock()
+
+    def ensure_started(self) -> None:
+        output = self._run("devices", "-l", check_adb_prefix=False)
+        if self.serial not in output:
+            raise DeviceError(f"ADB device is not connected: {self.serial}")
+
+    def status(self) -> dict:
+        self.ensure_started()
+        manufacturer = self._run("shell", "getprop", "ro.product.manufacturer").strip()
+        model = self._run("shell", "getprop", "ro.product.model").strip()
+        version = self._run("shell", "getprop", "ro.build.version.release").strip()
+        return {
+            "serial": self.serial,
+            "manufacturer": manufacturer,
+            "model": model,
+            "version": version,
+            "state": "ready",
+        }
+
+    def source(self) -> str:
+        self.ensure_started()
+        output = self._run("exec-out", "uiautomator", "dump", "/dev/tty")
+        xml_start = output.find("<?xml")
+        if xml_start == -1:
+            raise DeviceError(f"uiautomator dump returned no XML: {output[:200]}")
+        xml_end = output.rfind("</hierarchy>")
+        if xml_end == -1:
+            return output[xml_start:]
+        return output[xml_start : xml_end + len("</hierarchy>")]
+
+    def active_app(self) -> str:
+        output = self._run("shell", "dumpsys", "window")
+        match = re.search(r"mFocusedApp=ActivityRecord\{[^ ]+ u\d+ ([^/}\s]+)/", output)
+        if not match:
+            match = re.search(r"mCurrentFocus=Window\{[^ ]+ u\d+ ([^/}\s]+)/", output)
+        if not match:
+            match = re.search(
+                r"mCurrentFocus=Window\{[^ ]+ ([^/}\s]+)/",
+                output,
+            )
+        return match.group(1) if match else ""
+
+    def viewport(self) -> tuple[int, int] | None:
+        output = self._run("shell", "wm", "size")
+        match = re.search(r"(\d+)x(\d+)", output)
+        if not match:
+            return None
+        return int(match.group(1)), int(match.group(2))
+
+    def screenshot(self) -> bytes:
+        command = [self.adb_path, "-s", self.serial, "exec-out", "screencap", "-p"]
+        result = self._process(command)
+        return result
+
+    def tap(self, x: int, y: int) -> None:
+        self._run("shell", "input", "tap", str(x), str(y))
+
+    def type_into(self, element: Element, text: str) -> None:
+        self.tap(*element.center)
+        self._run("shell", "input", "text", shlex.quote(text))
+
+    def clear_and_type(self, element: Element, text: str) -> None:
+        self.tap(*element.center)
+        self._run("shell", "input", "keyevent", "KEYCODE_CTRL_A")
+        self._run("shell", "input", "keyevent", "KEYCODE_DEL")
+        self._run("shell", "input", "text", shlex.quote(text))
+
+    def swipe(self, start: tuple[int, int], end: tuple[int, int]) -> None:
+        self._run(
+            "shell",
+            "input",
+            "swipe",
+            str(start[0]),
+            str(start[1]),
+            str(end[0]),
+            str(end[1]),
+            "250",
+        )
+
+    def home(self) -> None:
+        self._run("shell", "input", "keyevent", "KEYCODE_HOME")
+
+    def back(self) -> None:
+        self._run("shell", "input", "keyevent", "KEYCODE_BACK")
+
+    def launch(self, bundle_or_package: str) -> None:
+        self._run(
+            "shell",
+            "monkey",
+            "-p",
+            bundle_or_package,
+            "-c",
+            "android.intent.category.LAUNCHER",
+            "1",
+        )
+
+    def _run(self, *arguments: str, check_adb_prefix: bool = True) -> str:
+        command = [self.adb_path]
+        if check_adb_prefix:
+            command.extend(["-s", self.serial])
+        command.extend(arguments)
+        return self._process(command).decode("utf-8", errors="replace")
+
+    def _process(self, command: list[str]) -> bytes:
+        with self._lock:
+            try:
+                result = subprocess.run(
+                    command,
+                    check=False,
+                    capture_output=True,
+                    timeout=self.timeout,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise DeviceError(f"ADB command failed: {' '.join(command)}: {exc}") from exc
+        if result.returncode != 0:
+            stderr = result.stderr.decode("utf-8", errors="replace").strip()
+            raise DeviceError(
+                f"ADB command failed ({result.returncode}): {stderr or 'unknown error'}"
+            )
+        return result.stdout
+
+
+def create_device(name: str, config: dict[str, Any]) -> DeviceAdapter:
+    device_type = str(config.get("type", "")).lower()
+    if device_type == "wda":
+        return WDADevice(name, config)
+    if device_type == "adb":
+        return ADBDevice(name, config)
+    raise DeviceError(f"Unsupported device type '{device_type}' for {name}")
