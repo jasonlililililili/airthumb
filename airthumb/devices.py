@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -478,6 +479,8 @@ class ADBDevice(DeviceAdapter):
                     command,
                     check=False,
                     capture_output=True,
+                    stdin=subprocess.DEVNULL,
+                    creationflags=_subprocess_creation_flags(),
                     timeout=self.timeout,
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
@@ -488,6 +491,12 @@ class ADBDevice(DeviceAdapter):
                 f"ADB command failed ({result.returncode}): {stderr or 'unknown error'}"
             )
         return result.stdout
+
+
+def _subprocess_creation_flags() -> int:
+    if os.name != "nt":
+        return 0
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
 
 def create_device(name: str, config: dict[str, Any]) -> DeviceAdapter:
