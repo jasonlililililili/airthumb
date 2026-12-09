@@ -177,6 +177,53 @@ Daemon 意外退出或開發期間執行 `shutdown` 的情況。
 python -m airthumb status
 ```
 
+## PowerShell Tab Completion
+
+產生 PowerShell completion script：
+
+```powershell
+airthumb completion powershell
+```
+
+安裝到目前 PowerShell profile：
+
+```powershell
+airthumb completion powershell --install --profile "$PROFILE"
+```
+
+重新載入：
+
+```powershell
+. $PROFILE
+```
+
+之後按 Tab 可補完：
+
+- 子命令：`airthumb sta<Tab>`
+- 參數：`airthumb status --dev<Tab>`
+- 裝置：`airthumb observe --device <Tab>`
+- API operation：`airthumb api-help act<Tab>`
+- schema type：`airthumb schema Obs<Tab>`
+- recipe：`airthumb recipe <Tab>`
+- swipe / visual cell：`airthumb swipe <Tab>`
+
+completion 會同時註冊：
+
+- `airthumb`
+- `airthumb.exe`
+- `python -m airthumb`
+- `python3 -m airthumb`
+- `py -m airthumb`
+
+移除 profile 註冊：
+
+```powershell
+airthumb completion powershell --uninstall --profile "$PROFILE"
+```
+
+安裝器只修改指定的 profile，並將完成腳本保存在
+`%APPDATA%\AirThumb\completion.ps1`。
+
 若不希望 CLI 自動啟動，可加入 `--no-auto-start`；亦可在
 `daemon.autoStart` 設為 `false`。
 

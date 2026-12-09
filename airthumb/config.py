@@ -70,6 +70,12 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
         raise ValueError("Configuration must define defaultDevice")
     if config["defaultDevice"] not in config["devices"]:
         raise ValueError("defaultDevice must match a configured device")
+    recipe_directory = config.get("recipeDirectory")
+    if isinstance(recipe_directory, str) and recipe_directory:
+        path = Path(recipe_directory).expanduser()
+        if not path.is_absolute():
+            path = config_path.parent / path
+        config["recipeDirectory"] = str(path.resolve())
     return config
 
 

@@ -16,6 +16,12 @@ from .config import (
     resolve_config_path,
 )
 from .controller import Controller
+from .completion import (
+    completion_candidates,
+    install_powershell_completion,
+    powershell_completion_script,
+    uninstall_powershell_completion,
+)
 from .daemon import (
     DaemonStartError,
     daemon_url,
@@ -65,6 +71,37 @@ def main() -> None:
         "openapi",
     ):
         subparsers.add_parser(command, parents=[common])
+
+    completion_parser = subparsers.add_parser(
+        "completion",
+        parents=[common],
+    )
+    completion_parser.add_argument(
+        "shell",
+        choices=["powershell"],
+        nargs="?",
+        default="powershell",
+    )
+    completion_parser.add_argument(
+        "--install",
+        action="store_true",
+        help="install completion into a PowerShell profile",
+    )
+    completion_parser.add_argument(
+        "--uninstall",
+        action="store_true",
+        help="remove completion from a PowerShell profile",
+    )
+    completion_parser.add_argument(
+        "--profile",
+        default=os.environ.get("AIRTHUMB_POWERSHELL_PROFILE"),
+        help="PowerShell profile path; in PowerShell pass \"$PROFILE\"",
+    )
+
+    completion_data_parser = subparsers.add_parser("_completion-data")
+    completion_data_parser.add_argument("--line", required=True)
+    completion_data_parser.add_argument("--word", default="")
+    completion_data_parser.add_argument("--lines", action="store_true")
 
     api_help_parser = subparsers.add_parser("api-help", parents=[common])
     api_help_parser.add_argument("topic", nargs="?")
@@ -135,6 +172,54 @@ def main() -> None:
     recipe_parser.add_argument("name")
     recipe_parser.add_argument("--approve-payment", action="store_true")
     arguments = parser.parse_args()
+
+    if arguments.command == "_completion-data":
+        candidates = completion_candidates(arguments.line, arguments.word)
+        if arguments.lines:
+            for candidate in candidates:
+                print(json.dumps(candidate, ensure_ascii=False))
+        else:
+            print(json.dumps(candidates, ensure_ascii=False))
+        return
+
+    if arguments.command == "completion":
+        if arguments.install and arguments.uninstall:
+            print(
+                "airthumb: --install and --uninstall are mutually exclusive",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+        if arguments.install:
+            if not arguments.profile:
+                print(
+                    'airthumb: --profile is required; in PowerShell use '
+                    '"--profile $PROFILE"',
+                    file=sys.stderr,
+                )
+                raise SystemExit(1)
+            print(
+                json.dumps(
+                    install_powershell_completion(arguments.profile),
+                    ensure_ascii=False,
+                )
+            )
+        elif arguments.uninstall:
+            if not arguments.profile:
+                print(
+                    'airthumb: --profile is required; in PowerShell use '
+                    '"--profile $PROFILE"',
+                    file=sys.stderr,
+                )
+                raise SystemExit(1)
+            print(
+                json.dumps(
+                    uninstall_powershell_completion(arguments.profile),
+                    ensure_ascii=False,
+                )
+            )
+        else:
+            print(powershell_completion_script(), end="")
+        return
 
     if arguments.command == "init-config":
         try:
