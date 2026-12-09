@@ -15,12 +15,100 @@ AirThumb 是一個輕量、文字優先的 iOS / Android 手機控制框架。�
 - Daemon / WDA / ADB 核心只使用 Python 標準庫；僅 Visual Fallback 使用
   輕量 Pillow，不需要 FastAPI、Redis 或資料庫。
 
+## 安裝
+
+AirThumb **不會發佈到 PyPI**。請直接從這個 repository 在本機安裝，並使用
+Python 3.11 或以上版本。
+
+### 方式一：一般使用者
+
+這是一般建議方式。先 clone repository：
+
+```powershell
+git clone https://github.com/jasonlililililili/airthumb.git
+cd airthumb
+```
+
+建立設定：
+
+```powershell
+Copy-Item airthumb.example.json airthumb.json
+# 編輯 airthumb.json，填入 WDA / ADB 裝置地址
+```
+
+安裝 package：
+
+```powershell
+python -m pip install .
+```
+
+把設定與 recipes 安裝到目前 Windows 使用者的設定目錄：
+
+```powershell
+airthumb init-config --source .\airthumb.json
+```
+
+之後可移出 `airthumb` repository 目錄，亦可在任何目錄執行：
+
+```powershell
+cd C:\tmp
+airthumb status
+```
+
+若 Windows Store Python 的 Scripts 目錄不在 `PATH`，使用等價指令：
+
+```powershell
+python -m airthumb status
+```
+
+普通安裝會把 AirThumb 複製到 Python site-packages。之後刪除或搬移 clone
+directory，client 仍可使用；若要更新，需要重新拉取並執行：
+
+```powershell
+git pull
+python -m pip install --upgrade .
+```
+
+解除安裝：
+
+```powershell
+python -m pip uninstall airthumb
+```
+
+### 方式二：開發者／修改程式時
+
+使用 editable install：
+
+```powershell
+git clone https://github.com/jasonlililililili/airthumb.git
+cd airthumb
+python -m pip install -e .
+```
+
+修改 repository 內的 Python 程式後會立即生效，不需要重新安裝。但
+editable install 只建立到原始碼目錄的連結；**不能刪除或搬移 clone
+directory**，否則 `python -m airthumb` 無法找到 module。
+
+### 直接從 Git URL 安裝
+
+本機已有 Git 和 Python 時，也可以跳過手動 `git clone`：
+
+```powershell
+python -m pip install "git+https://github.com/jasonlililililili/airthumb.git"
+```
+
+這會安裝程式碼，但不會替使用者產生裝置設定。仍需準備
+`airthumb.json`，或只使用明確 URL 的純 client 模式：
+
+```powershell
+airthumb status --url http://127.0.0.1:18100
+```
+
 ## 快速開始
 
-需要 Python 3.11 或以上。
+完成上述安裝與設定後：
 
-1. 將 `airthumb.example.json` 複製為 `airthumb.json`，再填入本機裝置資料。
-2. 啟動獨立背景 Daemon：
+1. 啟動獨立背景 Daemon：
 
 ```powershell
 python -m airthumb start

@@ -80,9 +80,17 @@ class ConfigDiscoveryTests(unittest.TestCase):
             source = Path(temp_dir) / "airthumb.json"
             target = Path(temp_dir) / "profile" / "airthumb.json"
             source.write_text(
-                json.dumps({"defaultDevice": "iphone"}),
+                json.dumps(
+                    {
+                        "defaultDevice": "iphone",
+                        "recipeDirectory": "recipes",
+                    }
+                ),
                 encoding="utf-8",
             )
+            recipe_directory = Path(temp_dir) / "recipes"
+            recipe_directory.mkdir()
+            (recipe_directory / "home.json").write_text("{}", encoding="utf-8")
 
             with patch(
                 "airthumb.config.user_config_path",
@@ -92,8 +100,14 @@ class ConfigDiscoveryTests(unittest.TestCase):
 
             self.assertEqual(target, created)
             self.assertEqual(
-                {"defaultDevice": "iphone"},
+                {
+                    "defaultDevice": "iphone",
+                    "recipeDirectory": "recipes",
+                },
                 json.loads(target.read_text(encoding="utf-8")),
+            )
+            self.assertTrue(
+                (target.parent / "recipes" / "home.json").is_file()
             )
 
 

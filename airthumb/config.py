@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -94,8 +95,26 @@ def create_user_config(
         )
 
     target.parent.mkdir(parents=True, exist_ok=True)
+    source_config = json.loads(source_path.read_text(encoding="utf-8"))
+    recipe_directory = source_config.get("recipeDirectory")
+    if isinstance(recipe_directory, str):
+        source_recipe_directory = Path(recipe_directory)
+        if not source_recipe_directory.is_absolute():
+            source_recipe_directory = source_path.parent / source_recipe_directory
+        if source_recipe_directory.is_dir():
+            destination_recipe_directory = target.parent / Path(recipe_directory).name
+            if destination_recipe_directory.exists():
+                if not force:
+                    raise FileExistsError(
+                        f"User recipe directory already exists: "
+                        f"{destination_recipe_directory}. Use --force to replace it."
+                    )
+                shutil.rmtree(destination_recipe_directory)
+            shutil.copytree(source_recipe_directory, destination_recipe_directory)
+            source_config["recipeDirectory"] = destination_recipe_directory.name
+
     target.write_text(
-        source_path.read_text(encoding="utf-8"),
+        json.dumps(source_config, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
     return target
