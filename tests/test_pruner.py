@@ -69,6 +69,28 @@ class PrunerTests(unittest.TestCase):
         self.assertTrue(elements[1].actionable)
         self.assertEqual("com.example:id/continue", elements[1].resource_id)
 
+    def test_prunes_ua2_class_tag_android_xml(self):
+        source = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy index="0" class="hierarchy" rotation="0" width="1080" height="2340">
+  <android.widget.FrameLayout index="0" package="com.example.app"
+        class="android.widget.FrameLayout" text="" enabled="true"
+        displayed="true" bounds="[0,0][1080,2340]">
+    <android.widget.TextView index="0" package="com.example.app"
+          class="android.widget.TextView" text="OneDrive" content-desc="OneDrive"
+          resource-id="com.example:id/icon" clickable="true" enabled="true"
+          displayed="true" bounds="[100,200][300,400]" />
+    <android.widget.Button index="1" package="com.example.app"
+          class="android.widget.Button" text="Hidden" enabled="true"
+          clickable="true" displayed="false" bounds="[100,500][300,600]" />
+  </android.widget.FrameLayout>
+</hierarchy>"""
+
+        elements = prune_source(source, "android", (1080, 2340))
+
+        self.assertEqual(["OneDrive"], [element.text for element in elements])
+        self.assertEqual("TextView", elements[0].role)
+        self.assertTrue(elements[0].actionable)
+
     def test_screen_key_changes_when_visible_content_changes(self):
         source = {
             "value": {

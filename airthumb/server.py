@@ -180,6 +180,11 @@ class AirThumbRequestHandler(BaseHTTPRequestHandler):
                     HTTPStatus.OK,
                     self.server.controller.run_recipe(name, payload),
                 )
+            elif parsed.path == "/v1/setup/ua2":
+                self._json(
+                    HTTPStatus.OK,
+                    self.server.controller.setup_ua2(payload),
+                )
             elif parsed.path == "/v1/shutdown":
                 self._json(HTTPStatus.OK, {"state": "stopping"})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()

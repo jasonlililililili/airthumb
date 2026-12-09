@@ -323,7 +323,9 @@ python -m pip install -e .
     "android": {
       "type": "adb",
       "serial": "192.0.2.20:5555",
-      "adbPath": "adb"
+      "adbPath": "adb",
+      "adbTransport": "auto",
+      "backend": "auto"
     }
   }
 }
@@ -335,6 +337,31 @@ python -m pip install -e .
 iPhone 的 `snapshotMaxDepth` 未設定時預設為 20。它比 25 明顯縮短 WDA
 source 擷取時間，但可能不包含非常深層的 StaticText；若 automation 依賴
 深層元素，請為該裝置明確設定 25。
+
+Android 支援兩種低層加速選項（均無外部依賴，且不自動安裝 APK）：
+
+- `adbTransport`：`auto`（預設）、`tcp` 或 `subprocess`。使用標準 `adb`
+  時預設優先透過本機 ADB TCP host protocol（`127.0.0.1:5037`，可用
+  `adbHost` / `adbPort` 覆寫）通訊，省去每次啟動 `adb.exe` 的開銷；若本機
+  ADB server 無法連線則自動回退至 subprocess。
+- `backend`：`auto`（預設）、`adb` 或 `uiautomator2`。在 `auto` 模式下，
+  AirThumb 會探測裝置上既有的 UIAutomator2 server（預設轉發裝置 port
+  `6790`，亦可用 `uiautomator2Port` 或 `uiautomator2Url` 指定），只有在
+  `/status`、建立 session 與一次實際 hierarchy XML 讀取全部成功後才升級至
+  `uiautomator2`；失敗則透明回退至 ADB 並進入冷卻期（預設 45 秒，可用
+  `uiautomator2RetryCooldown` 調整）。若 UA2 回傳空 UI tree，會與原生 ADB
+  比較一次，僅在 ADB 確實找到元素時才改用 ADB 結果並於 `status` 記錄
+  `compatibilityWarning`。`observe` 與 `status` 的回傳均包含診斷用
+  `backend` 欄位。
+
+如需在 Android 裝置上明確授權安裝並啟動官方 UIAutomator2 server：
+
+```powershell
+python -m airthumb setup-ua2 --device android
+```
+
+已安裝過 APK、只需重新啟動服務時，可加上 `--start-only`；離線環境可用
+`--server-apk` 與 `--test-apk` 指定本機檔案。
 
 如需增加本機存取權杖，可在 `daemon.token` 設定字串；CLI 可用
 `--token` 或 `AIRTHUMB_TOKEN` 傳入。

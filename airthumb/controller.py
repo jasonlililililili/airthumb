@@ -87,12 +87,36 @@ class Controller:
             viewport = device.viewport()
             source = device.source()
             active_app = device.active_app()
+            backend = getattr(device, "backend_name", None)
             elements = prune_source(
                 source,
                 device.platform,
                 viewport,
                 max_elements=self.max_elements,
             )
+            if (
+                not elements
+                and backend == "uiautomator2"
+                and getattr(device, "_backend_mode", None) == "auto"
+                and hasattr(device, "adb_source")
+            ):
+                try:
+                    adb_xml = device.adb_source()
+                    adb_elements = prune_source(
+                        adb_xml,
+                        device.platform,
+                        viewport,
+                        max_elements=self.max_elements,
+                    )
+                except DeviceError:
+                    adb_elements = []
+                if adb_elements:
+                    elements = adb_elements
+                    backend = "adb"
+                    if hasattr(device, "record_ua2_compatibility_warning"):
+                        device.record_ua2_compatibility_warning(
+                            f"UIAutomator2 returned 0 elements while ADB found {len(adb_elements)}"
+                        )
             self._generations[name] += 1
             observation = Observation(
                 device=name,
@@ -102,6 +126,7 @@ class Controller:
                 viewport=viewport,
                 screen_key=screen_key(active_app, elements),
                 elements=elements,
+                backend=backend,
             )
             self._observations[name] = observation
             return observation
@@ -366,6 +391,30 @@ class Controller:
         if observation is not None:
             response["observation"] = observation.to_dict()
         return response
+
+    def setup_ua2(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload.get("authorize") is not True:
+            raise PolicyError(
+                "Installing or starting UIAutomator2 requires explicit authorization "
+                "('authorize': true or running 'airthumb setup-ua2')."
+            )
+        name = self._resolve_device_name(payload.get("device"))
+        device = self._devices[name]
+        if device.platform != "android":
+            raise DeviceError(
+                f"setup-ua2 is only supported for Android devices (got {device.platform})"
+            )
+        from .ua2_setup import setup_ua2_on_device
+
+        with self._lock:
+            return setup_ua2_on_device(
+                device,
+                version=payload.get("version"),
+                server_apk=payload.get("serverApk"),
+                test_apk=payload.get("testApk"),
+                start_only=payload.get("startOnly") is True,
+                timeout_sec=float(payload.get("timeoutSec", 20.0)),
+            )
 
     def close(self) -> None:
         for device in self._devices.values():

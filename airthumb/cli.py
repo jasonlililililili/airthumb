@@ -187,6 +187,35 @@ def main() -> None:
     recipe_parser.add_argument("name")
     recipe_parser.add_argument("--approve-payment", action="store_true")
     _add_refresh_options(recipe_parser)
+
+    setup_ua2_parser = subparsers.add_parser(
+        "setup-ua2",
+        help="explicitly install and start UIAutomator2 server on an Android device",
+        parents=[common],
+    )
+    setup_ua2_parser.add_argument(
+        "--version",
+        help="UIAutomator2 release tag (e.g. v10.6.6); defaults to latest",
+    )
+    setup_ua2_parser.add_argument(
+        "--server-apk",
+        help="local path to appium-uiautomator2-server APK",
+    )
+    setup_ua2_parser.add_argument(
+        "--test-apk",
+        help="local path to appium-uiautomator2-server androidTest APK",
+    )
+    setup_ua2_parser.add_argument(
+        "--start-only",
+        action="store_true",
+        help="skip APK installation and only start an already-installed UA2 server",
+    )
+    setup_ua2_parser.add_argument(
+        "--timeout-sec",
+        type=float,
+        default=20.0,
+        help="seconds to wait for UIAutomator2 handshake readiness",
+    )
     arguments = parser.parse_args()
 
     if arguments.command == "_completion-data":
@@ -433,6 +462,27 @@ def _run_command(
             "bytes": len(content),
             "contentType": content_type,
         }
+    if arguments.command == "setup-ua2":
+        payload: dict[str, Any] = {
+            "device": arguments.device,
+            "authorize": True,
+            "startOnly": arguments.start_only,
+            "timeoutSec": arguments.timeout_sec,
+        }
+        if arguments.version:
+            payload["version"] = arguments.version
+        if arguments.server_apk:
+            payload["serverApk"] = arguments.server_apk
+        if arguments.test_apk:
+            payload["testApk"] = arguments.test_apk
+        return _request(
+            base_url,
+            token,
+            "POST",
+            "/v1/setup/ua2",
+            payload,
+            timeout=max(180.0, arguments.timeout_sec + 30.0),
+        )
     if arguments.command == "recipe":
         payload = {
             "device": arguments.device,
@@ -495,6 +545,7 @@ def _request(
     method: str,
     path: str,
     payload: dict | None = None,
+    timeout: float = 30,
 ) -> dict:
     headers = {"Content-Type": "application/json"}
     if token:
@@ -507,7 +558,7 @@ def _request(
         method=method,
     )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")

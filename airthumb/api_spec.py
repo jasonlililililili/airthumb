@@ -42,6 +42,10 @@ SCHEMAS: dict[str, dict[str, Any]] = {
             "model": {"type": "string"},
             "version": {"type": "string"},
             "state": {"type": "string"},
+            "backend": {"type": "string", "enum": ["adb", "uiautomator2"]},
+            "backendMode": {"type": "string", "enum": ["auto", "adb", "uiautomator2"]},
+            "adbTransport": {"type": "string", "enum": ["tcp", "subprocess"]},
+            "uiautomator2": {"type": "object", "additionalProperties": True},
             "error": {"type": "string"},
         },
         "additionalProperties": True,
@@ -158,6 +162,10 @@ SCHEMAS: dict[str, dict[str, Any]] = {
                 ]
             },
             "screenKey": {"type": "string"},
+            "backend": {
+                "type": "string",
+                "description": "Diagnostic backend identifier used for this observation (e.g. wda, adb, uiautomator2).",
+            },
             "elements": {
                 "type": "array",
                 "items": {"$ref": "#/components/schemas/Element"},
@@ -447,6 +455,38 @@ SCHEMAS: dict[str, dict[str, Any]] = {
         },
         "additionalProperties": False,
     },
+    "SetupUA2Request": {
+        "type": "object",
+        "required": ["authorize"],
+        "properties": {
+            "device": {"type": "string"},
+            "authorize": {
+                "type": "boolean",
+                "description": "Must be true to explicitly authorize installing or starting UIAutomator2 on the device.",
+            },
+            "version": {"type": "string"},
+            "serverApk": {"type": "string"},
+            "testApk": {"type": "string"},
+            "startOnly": {"type": "boolean", "default": False},
+            "timeoutSec": {"type": "number", "minimum": 5, "default": 20},
+        },
+        "additionalProperties": False,
+    },
+    "SetupUA2Response": {
+        "type": "object",
+        "required": ["device", "state", "backend", "version", "installed", "started"],
+        "properties": {
+            "device": {"type": "string"},
+            "state": {"type": "string"},
+            "backend": {"type": "string"},
+            "version": {"type": "string"},
+            "installed": {"type": "boolean"},
+            "started": {"type": "boolean"},
+            "sessionId": {"type": ["string", "null"]},
+            "apks": {"type": ["object", "null"], "additionalProperties": True},
+        },
+        "additionalProperties": False,
+    },
 }
 
 
@@ -609,6 +649,19 @@ OPERATIONS: list[dict[str, Any]] = [
         "example": {
             "device": "iphone",
             "approvePayment": False,
+        },
+    },
+    {
+        "id": "setup-ua2",
+        "method": "POST",
+        "path": "/v1/setup/ua2",
+        "summary": "Explicitly install and start the Appium UIAutomator2 server on an Android device.",
+        "requestSchema": "SetupUA2Request",
+        "responseSchema": "SetupUA2Response",
+        "safety": "mutating; explicit-authorization-required",
+        "example": {
+            "device": "android",
+            "authorize": True,
         },
     },
     {

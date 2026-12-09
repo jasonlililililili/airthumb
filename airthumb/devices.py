@@ -14,9 +14,16 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .adb_client import (
+    ADBHostClient,
+    ADBProtocolError,
+    ADBTransportError,
+    extract_adb_endpoint,
+)
 from .errors import DeviceError
 from .mjpeg import MJPEGStream
 from .models import Element
+from .uiautomator2 import UA2Client
 
 
 class DeviceAdapter:
@@ -72,6 +79,10 @@ class DeviceAdapter:
 
     def close(self) -> None:
         return
+
+    @property
+    def backend_name(self) -> str:
+        return self.platform
 
     def _cached_viewport(self) -> tuple[int, int] | None:
         if (
@@ -282,6 +293,10 @@ class WDADevice(DeviceAdapter):
     def session_id(self) -> str | None:
         return self._session_id
 
+    @property
+    def backend_name(self) -> str:
+        return "wda"
+
     def _find_element_id(self, element: Element) -> str | None:
         self.ensure_started()
         selectors = [element.name, element.label]
@@ -425,6 +440,54 @@ class ADBDevice(DeviceAdapter):
             0.0, float(config.get("readinessCacheTtl", 2))
         )
 
+        self._adb_transport_mode = str(
+            config.get("adbTransport", "auto")
+        ).lower()
+        endpoint = extract_adb_endpoint(self._adb_command, config)
+        self._adb_host = (
+            ADBHostClient(endpoint[0], endpoint[1], timeout=self.timeout)
+            if endpoint is not None
+            else None
+        )
+        self._last_adb_transport = (
+            "tcp" if self._adb_host is not None else "subprocess"
+        )
+
+        backend_mode = str(config.get("backend", "auto")).lower()
+        if backend_mode not in {"auto", "adb", "uiautomator2"}:
+            raise DeviceError(
+                f"Unsupported Android backend '{backend_mode}'; "
+                "expected auto, adb, or uiautomator2"
+            )
+        self._backend_mode = backend_mode
+        self._active_backend = "adb"
+        configured_ua2_url = config.get("uiautomator2Url")
+        self._ua2_url = (
+            str(configured_ua2_url).strip()
+            if configured_ua2_url
+            else None
+        )
+        self._ua2_device_port = int(config.get("uiautomator2Port", 6790))
+        self._ua2_probe_timeout = max(
+            0.1, float(config.get("uiautomator2ProbeTimeout", 1.0))
+        )
+        self._ua2_retry_cooldown = max(
+            0.0, float(config.get("uiautomator2RetryCooldown", 45.0))
+        )
+        self._ua2: UA2Client | None = None
+        self._ua2_forwarded_local: str | None = None
+        self._ua2_instrument_sock: Any = None
+        self._ua2_instrument_proc: subprocess.Popen[bytes] | None = None
+        self._ua2_cooldown_until = 0.0
+        self._ua2_last_error: str | None = None
+        self._ua2_last_success_at = 0.0
+        self._ua2_consecutive_failures = 0
+        self._ua2_compatibility_warning: str | None = None
+
+    @property
+    def backend_name(self) -> str:
+        return self._active_backend
+
     def ensure_started(self) -> None:
         with self._lock:
             if (
@@ -447,15 +510,46 @@ class ADBDevice(DeviceAdapter):
         version = self._property_value(
             properties, "ro.build.version.release"
         )
+        now = time.monotonic()
+        cooldown_remaining = (
+            round(max(0.0, self._ua2_cooldown_until - now), 1)
+            if self._ua2_cooldown_until > now
+            else 0.0
+        )
         return {
             "serial": self.serial,
             "manufacturer": manufacturer,
             "model": model,
             "version": version,
             "state": "ready",
+            "backend": self._active_backend,
+            "backendMode": self._backend_mode,
+            "adbTransport": self._last_adb_transport,
+            "uiautomator2": {
+                "active": self._active_backend == "uiautomator2",
+                "sessionId": self._ua2.session_id if self._ua2 else None,
+                "cooldownRemainingSec": cooldown_remaining,
+                "consecutiveFailures": self._ua2_consecutive_failures,
+                "lastError": self._ua2_last_error,
+                "compatibilityWarning": self._ua2_compatibility_warning,
+            },
         }
 
     def source(self) -> str:
+        self.ensure_started()
+        if self._backend_mode != "adb":
+            client, initial_xml = self._ensure_ua2_ready()
+            if initial_xml is not None:
+                return initial_xml
+            if client is not None:
+                return self._call_ua2(
+                    client,
+                    lambda c: c.source(),
+                    self.adb_source,
+                )
+        return self.adb_source()
+
+    def adb_source(self) -> str:
         self.ensure_started()
         output = self._run("exec-out", "uiautomator", "dump", "/dev/tty")
         xml_start = output.find("<?xml")
@@ -466,7 +560,23 @@ class ADBDevice(DeviceAdapter):
             return output[xml_start:]
         return output[xml_start : xml_end + len("</hierarchy>")]
 
+    def record_ua2_compatibility_warning(self, message: str) -> None:
+        with self._lock:
+            self._ua2_compatibility_warning = message
+
     def active_app(self) -> str:
+        client = self._active_ua2_client()
+        if client is not None:
+            package = self._call_ua2(
+                client,
+                lambda c: c.active_app(),
+                self._adb_active_app,
+            )
+            if package:
+                return package
+        return self._adb_active_app()
+
+    def _adb_active_app(self) -> str:
         output = self._run("shell", "dumpsys", "window")
         match = re.search(r"mFocusedApp=ActivityRecord\{[^ ]+ u\d+ ([^/}\s]+)/", output)
         if not match:
@@ -482,6 +592,19 @@ class ADBDevice(DeviceAdapter):
         cached = self._cached_viewport()
         if cached is not None:
             return cached
+        client = self._active_ua2_client()
+        if client is not None:
+            size = self._call_ua2(
+                client,
+                lambda c: c.viewport(),
+                self._adb_viewport,
+            )
+            if size is not None:
+                return self._cache_viewport(size)
+            return None
+        return self._adb_viewport()
+
+    def _adb_viewport(self) -> tuple[int, int] | None:
         output = self._run("shell", "wm", "size")
         match = re.search(r"(\d+)x(\d+)", output)
         if not match:
@@ -492,6 +615,28 @@ class ADBDevice(DeviceAdapter):
 
     def screenshot(self) -> bytes:
         self.ensure_started()
+        # Direct ADB TCP exec:screencap is >2x faster than UA2 base64 PNG over HTTP.
+        if self._adb_host is not None and self._backend_mode != "uiautomator2":
+            return self._adb_screenshot()
+        client = self._active_ua2_client()
+        if client is not None:
+            return self._call_ua2(
+                client,
+                lambda c: c.screenshot(),
+                self._adb_screenshot,
+            )
+        return self._adb_screenshot()
+
+    def _adb_screenshot(self) -> bytes:
+        if self._adb_host is not None:
+            try:
+                data = self._adb_host.exec_out(self.serial, "screencap -p")
+                self._last_adb_transport = "tcp"
+                return data
+            except ADBTransportError:
+                if self._adb_transport_mode == "tcp":
+                    raise
+        self._last_adb_transport = "subprocess"
         command = [
             *self._adb_command,
             "-s",
@@ -500,10 +645,17 @@ class ADBDevice(DeviceAdapter):
             "screencap",
             "-p",
         ]
-        result = self._process(command)
-        return result
+        return self._process(command)
 
     def tap(self, x: int, y: int) -> None:
+        client = self._active_ua2_client()
+        if client is not None:
+            self._call_ua2(
+                client,
+                lambda c: c.tap(x, y),
+                lambda: self._run("shell", "input", "tap", str(x), str(y)),
+            )
+            return
         self._run("shell", "input", "tap", str(x), str(y))
 
     def type_into(self, element: Element, text: str) -> None:
@@ -517,6 +669,17 @@ class ADBDevice(DeviceAdapter):
         self._run("shell", "input", "text", shlex.quote(text))
 
     def swipe(self, start: tuple[int, int], end: tuple[int, int]) -> None:
+        client = self._active_ua2_client()
+        if client is not None:
+            self._call_ua2(
+                client,
+                lambda c: c.swipe(start, end, duration_ms=250),
+                lambda: self._adb_swipe(start, end),
+            )
+            return
+        self._adb_swipe(start, end)
+
+    def _adb_swipe(self, start: tuple[int, int], end: tuple[int, int]) -> None:
         self._run(
             "shell",
             "input",
@@ -529,9 +692,25 @@ class ADBDevice(DeviceAdapter):
         )
 
     def home(self) -> None:
+        client = self._active_ua2_client()
+        if client is not None:
+            self._call_ua2(
+                client,
+                lambda c: c.press_keycode(3),
+                lambda: self._run("shell", "input", "keyevent", "KEYCODE_HOME"),
+            )
+            return
         self._run("shell", "input", "keyevent", "KEYCODE_HOME")
 
     def back(self) -> None:
+        client = self._active_ua2_client()
+        if client is not None:
+            self._call_ua2(
+                client,
+                lambda c: c.press_keycode(4),
+                lambda: self._run("shell", "input", "keyevent", "KEYCODE_BACK"),
+            )
+            return
         self._run("shell", "input", "keyevent", "KEYCODE_BACK")
 
     def launch(self, bundle_or_package: str) -> None:
@@ -545,7 +724,292 @@ class ADBDevice(DeviceAdapter):
             "1",
         )
 
+    def close(self) -> None:
+        with self._lock:
+            self._teardown_ua2()
+            self._stop_ua2_instrumentation()
+            self._invalidate_viewport()
+
+    def install_apk(self, apk_path: Path) -> None:
+        resolved = str(Path(apk_path).resolve())
+        install_timeout = max(self.timeout, 120.0)
+        for flags in (["install", "-r", "-t", "-g"], ["install", "-r", "-t"]):
+            command = [*self._adb_command, "-s", self.serial, *flags, resolved]
+            try:
+                output = self._process(
+                    command, timeout=install_timeout
+                ).decode("utf-8", errors="replace")
+            except DeviceError:
+                if flags == ["install", "-r", "-t", "-g"]:
+                    continue
+                raise
+            if "Success" in output:
+                return
+            if flags == ["install", "-r", "-t", "-g"]:
+                continue
+            raise DeviceError(
+                f"ADB install failed for {Path(resolved).name}: {output.strip()}"
+            )
+
+    def list_packages(self, prefix: str = "") -> set[str]:
+        args = ["shell", "pm", "list", "packages"]
+        if prefix:
+            args.append(prefix)
+        output = self._run(*args)
+        packages = set()
+        for line in output.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("package:"):
+                packages.add(stripped.removeprefix("package:").strip())
+        return packages
+
+    def start_ua2_server(self) -> None:
+        with self._lock:
+            self._stop_ua2_instrumentation()
+            self._run("shell", "am", "force-stop", "io.appium.uiautomator2.server")
+            self._run(
+                "shell", "am", "force-stop", "io.appium.uiautomator2.server.test"
+            )
+            instrument_command = (
+                "am instrument -w -e disableAnalytics true "
+                "-e class io.appium.uiautomator2.server.test.AppiumUiAutomator2Server "
+                "io.appium.uiautomator2.server.test/androidx.test.runner.AndroidJUnitRunner"
+            )
+            # Keep `am instrument -w` attached to a background ADB stream so Android
+            # keeps UiAutomationConnection bound for the lifetime of the daemon.
+            if self._adb_host is not None:
+                try:
+                    sock = self._adb_host.open_shell_stream(
+                        self.serial, instrument_command
+                    )
+                    self._ua2_instrument_sock = sock
+                    threading.Thread(
+                        target=self._drain_socket,
+                        args=(sock,),
+                        name=f"airthumb-ua2-instrument-{self.name}",
+                        daemon=True,
+                    ).start()
+                    return
+                except ADBTransportError:
+                    if self._adb_transport_mode == "tcp":
+                        raise
+
+            command = [
+                *self._adb_command,
+                "-s",
+                self.serial,
+                "shell",
+                instrument_command,
+            ]
+            self._ua2_instrument_proc = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=_subprocess_creation_flags(),
+            )
+
+    def _stop_ua2_instrumentation(self) -> None:
+        if self._ua2_instrument_sock is not None:
+            try:
+                self._ua2_instrument_sock.close()
+            except OSError:
+                pass
+            self._ua2_instrument_sock = None
+        if self._ua2_instrument_proc is not None:
+            try:
+                self._ua2_instrument_proc.terminate()
+            except OSError:
+                pass
+            self._ua2_instrument_proc = None
+
+    @staticmethod
+    def _drain_socket(sock: Any) -> None:
+        try:
+            while sock.recv(4096):
+                pass
+        except OSError:
+            pass
+
+    def connect_ua2_now(self) -> str:
+        with self._lock:
+            if self._backend_mode == "adb":
+                raise DeviceError(
+                    "Device backend is pinned to 'adb'; set backend to 'auto' or 'uiautomator2'"
+                )
+            self._teardown_ua2()
+            self._ua2_cooldown_until = 0.0
+            previous_mode = self._backend_mode
+            self._backend_mode = "uiautomator2"
+            try:
+                client, _ = self._ensure_ua2_ready()
+            finally:
+                self._backend_mode = previous_mode
+            if client is None or not client.session_id:
+                raise DeviceError("UIAutomator2 handshake did not establish a session")
+            return client.session_id
+
+    def _active_ua2_client(self) -> UA2Client | None:
+        if self._backend_mode == "uiautomator2":
+            client, _ = self._ensure_ua2_ready()
+            return client
+        if self._active_backend == "uiautomator2" and self._ua2 is not None:
+            return self._ua2
+        return None
+
+    def _ensure_ua2_ready(self) -> tuple[UA2Client | None, str | None]:
+        with self._lock:
+            if self._backend_mode == "adb":
+                return None, None
+            if self._active_backend == "uiautomator2" and self._ua2 is not None:
+                return self._ua2, None
+            if (
+                self._backend_mode == "auto"
+                and self._ua2_cooldown_until > 0.0
+                and time.monotonic() < self._ua2_cooldown_until
+            ):
+                return None, None
+
+            forwarded_local: str | None = None
+            client: UA2Client | None = None
+            try:
+                if self._ua2_url:
+                    url = self._ua2_url
+                else:
+                    local_port = self._forward_ua2_port()
+                    forwarded_local = f"tcp:{local_port}"
+                    url = f"http://127.0.0.1:{local_port}"
+                client = self._create_ua2_client(url)
+                initial_xml = client.probe_and_start()
+            except DeviceError as exc:
+                if client is not None:
+                    client.close()
+                if forwarded_local is not None:
+                    self._remove_forward(forwarded_local)
+                self._record_ua2_failure(exc)
+                if self._backend_mode == "uiautomator2":
+                    raise
+                return None, None
+
+            self._ua2 = client
+            self._ua2_forwarded_local = forwarded_local
+            self._active_backend = "uiautomator2"
+            self._ua2_last_error = None
+            self._ua2_consecutive_failures = 0
+            self._ua2_last_success_at = time.monotonic()
+            return client, initial_xml
+
+    def _create_ua2_client(self, url: str) -> UA2Client:
+        return UA2Client(
+            url,
+            timeout=self.timeout,
+            probe_timeout=self._ua2_probe_timeout,
+        )
+
+    def _call_ua2(
+        self,
+        client: UA2Client,
+        operation: Any,
+        fallback: Any,
+    ) -> Any:
+        try:
+            result = operation(client)
+            self._ua2_last_success_at = time.monotonic()
+            self._ua2_consecutive_failures = 0
+            return result
+        except DeviceError as exc:
+            with self._lock:
+                self._teardown_ua2()
+                self._record_ua2_failure(exc)
+            if self._backend_mode == "uiautomator2":
+                raise
+            return fallback()
+
+    def _record_ua2_failure(self, exc: DeviceError) -> None:
+        self._active_backend = "adb"
+        self._ua2_last_error = str(exc)
+        self._ua2_consecutive_failures += 1
+        if self._backend_mode == "auto" and self._ua2_retry_cooldown > 0:
+            self._ua2_cooldown_until = (
+                time.monotonic() + self._ua2_retry_cooldown
+            )
+
+    def _teardown_ua2(self) -> None:
+        if self._ua2 is not None:
+            self._ua2.close()
+            self._ua2 = None
+        if self._ua2_forwarded_local is not None:
+            self._remove_forward(self._ua2_forwarded_local)
+            self._ua2_forwarded_local = None
+        self._active_backend = "adb"
+
+    def _forward_ua2_port(self) -> str:
+        remote = f"tcp:{self._ua2_device_port}"
+        if self._adb_host is not None:
+            try:
+                port = self._adb_host.forward(self.serial, "tcp:0", remote)
+                if port:
+                    return port
+            except ADBTransportError:
+                if self._adb_transport_mode == "tcp":
+                    raise
+            except ADBProtocolError:
+                raise
+        output = self._run_subprocess("forward", "tcp:0", remote).strip()
+        if not output.isdigit():
+            raise DeviceError(
+                f"ADB forward did not return a local port: {output}"
+            )
+        return output
+
+    def _remove_forward(self, local: str) -> None:
+        if self._adb_host is not None:
+            try:
+                self._adb_host.kill_forward(self.serial, local)
+                return
+            except DeviceError:
+                pass
+        try:
+            self._run_subprocess("forward", "--remove", local)
+        except DeviceError:
+            pass
+
     def _run(self, *arguments: str, check_adb_prefix: bool = True) -> str:
+        if self._adb_host is not None:
+            try:
+                if (
+                    not check_adb_prefix
+                    and len(arguments) == 2
+                    and arguments[0] == "devices"
+                    and arguments[1] == "-l"
+                ):
+                    result = self._adb_host.devices()
+                    self._last_adb_transport = "tcp"
+                    return result
+                if check_adb_prefix and len(arguments) >= 2:
+                    if arguments[0] == "shell":
+                        raw = self._adb_host.shell(
+                            self.serial, " ".join(arguments[1:])
+                        )
+                        self._last_adb_transport = "tcp"
+                        return raw.decode("utf-8", errors="replace")
+                    if arguments[0] == "exec-out":
+                        raw = self._adb_host.exec_out(
+                            self.serial, " ".join(arguments[1:])
+                        )
+                        self._last_adb_transport = "tcp"
+                        return raw.decode("utf-8", errors="replace")
+            except ADBTransportError:
+                if self._adb_transport_mode == "tcp":
+                    raise
+        return self._run_subprocess(
+            *arguments, check_adb_prefix=check_adb_prefix
+        )
+
+    def _run_subprocess(
+        self, *arguments: str, check_adb_prefix: bool = True
+    ) -> str:
+        self._last_adb_transport = "subprocess"
         command = [*self._adb_command]
         if check_adb_prefix:
             command.extend(["-s", self.serial])
@@ -561,7 +1025,10 @@ class ADBDevice(DeviceAdapter):
         )
         return match.group(1).strip() if match else ""
 
-    def _process(self, command: list[str]) -> bytes:
+    def _process(
+        self, command: list[str], timeout: float | None = None
+    ) -> bytes:
+        effective_timeout = self.timeout if timeout is None else float(timeout)
         with self._lock:
             try:
                 result = subprocess.run(
@@ -570,7 +1037,7 @@ class ADBDevice(DeviceAdapter):
                     capture_output=True,
                     stdin=subprocess.DEVNULL,
                     creationflags=_subprocess_creation_flags(),
-                    timeout=self.timeout,
+                    timeout=effective_timeout,
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 self._ready_until = 0.0

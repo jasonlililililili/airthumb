@@ -32,9 +32,10 @@ class Observation:
     viewport: tuple[int, int] | None
     screen_key: str
     elements: list[Element]
+    backend: str | None = None
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "device": self.device,
             "platform": self.platform,
             "app": self.app,
@@ -43,3 +44,6 @@ class Observation:
             "screenKey": self.screen_key,
             "elements": [element.to_dict() for element in self.elements],
         }
+        if self.backend is not None:
+            data["backend"] = self.backend
+        return data

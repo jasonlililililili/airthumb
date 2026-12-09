@@ -140,15 +140,22 @@ def _prune_android_source(
 
     elements: list[Element] = []
 
-    for node in root.iter("node"):
-        visible = node.attrib.get("visible-to-user", "true") == "true"
+    for node in root.iter():
+        if node.tag == "hierarchy":
+            continue
+        visible = (
+            node.attrib.get("visible-to-user", "true") == "true"
+            and node.attrib.get("displayed", "true") == "true"
+        )
         enabled = node.attrib.get("enabled", "false") == "true"
         bounds = _parse_android_bounds(node.attrib.get("bounds", ""))
         text_value = _string_or_none(node.attrib.get("text"))
         content_desc = _string_or_none(node.attrib.get("content-desc"))
         resource_id = _string_or_none(node.attrib.get("resource-id"))
         text = text_value or content_desc or resource_id
-        class_name = node.attrib.get("class", "View").rsplit(".", 1)[-1]
+        class_name = (
+            node.attrib.get("class") or node.tag or "View"
+        ).rsplit(".", 1)[-1]
         actionable = any(
             node.attrib.get(attribute, "false") == "true"
             for attribute in ("clickable", "focusable", "scrollable", "checkable")

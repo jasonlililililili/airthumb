@@ -18,7 +18,9 @@
     "android": {
       "type": "adb",
       "serial": "192.0.2.20:5555",
-      "adbPath": "adb"
+      "adbPath": "adb",
+      "adbTransport": "auto",
+      "backend": "auto"
     }
   }
 }
