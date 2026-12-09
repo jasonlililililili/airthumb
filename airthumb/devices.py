@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -352,6 +353,7 @@ class ADBDevice(DeviceAdapter):
     def __init__(self, name: str, config: dict[str, Any]):
         super().__init__(name, config)
         self.adb_path = str(config.get("adbPath", "adb"))
+        self._adb_command = _resolve_adb_command(config)
         self.serial = str(config["serial"])
         self.timeout = float(config.get("timeout", 20))
         self._lock = threading.RLock()
@@ -410,7 +412,14 @@ class ADBDevice(DeviceAdapter):
         return int(match.group(1)), int(match.group(2))
 
     def screenshot(self) -> bytes:
-        command = [self.adb_path, "-s", self.serial, "exec-out", "screencap", "-p"]
+        command = [
+            *self._adb_command,
+            "-s",
+            self.serial,
+            "exec-out",
+            "screencap",
+            "-p",
+        ]
         result = self._process(command)
         return result
 
@@ -457,7 +466,7 @@ class ADBDevice(DeviceAdapter):
         )
 
     def _run(self, *arguments: str, check_adb_prefix: bool = True) -> str:
-        command = [self.adb_path]
+        command = [*self._adb_command]
         if check_adb_prefix:
             command.extend(["-s", self.serial])
         command.extend(arguments)
@@ -491,6 +500,62 @@ class ADBDevice(DeviceAdapter):
                 f"ADB command failed ({result.returncode}): {stderr or 'unknown error'}"
             )
         return result.stdout
+
+
+def _resolve_adb_command(config: dict[str, Any]) -> list[str]:
+    configured = config.get("adbCommand")
+    if configured is not None:
+        if (
+            not isinstance(configured, list)
+            or not configured
+            or any(not isinstance(part, str) or not part for part in configured)
+        ):
+            raise DeviceError(
+                "adbCommand must be a non-empty list of non-empty strings"
+            )
+        return _resolve_executable(configured)
+    return _parse_adb_command(str(config.get("adbPath", "adb")))
+
+
+def _parse_adb_command(adb_path: str) -> list[str]:
+    stripped = adb_path.strip()
+    if not stripped:
+        stripped = "adb"
+    if Path(stripped).exists():
+        return _resolve_executable([stripped])
+
+    try:
+        parts = shlex.split(
+            stripped,
+            posix=(os.name != "nt"),
+        )
+    except ValueError as exc:
+        raise DeviceError(f"Invalid adbPath command syntax: {exc}") from exc
+    if not parts:
+        raise DeviceError("adbPath cannot be empty")
+
+    cleaned = [
+        (
+            part[1:-1]
+            if len(part) >= 2
+            and part[0] == part[-1]
+            and part[0] in {'"', "'"}
+            else part
+        )
+        for part in parts
+    ]
+    return _resolve_executable(cleaned)
+
+
+def _resolve_executable(command: list[str]) -> list[str]:
+    parts = [str(part) for part in command]
+    executable = parts[0]
+    if Path(executable).exists():
+        return parts
+    resolved = shutil.which(executable)
+    if resolved:
+        parts[0] = resolved
+    return parts
 
 
 def _subprocess_creation_flags() -> int:

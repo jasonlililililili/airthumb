@@ -167,6 +167,34 @@ airthumb status
 `--url` / `AIRTHUMB_URL` 適合純 client。`serve`、`start` 與自動啟動仍需要
 找到裝置設定，因為它們必須知道 WDA/ADB 連線資料。
 
+Android 一般只需設定 `adbPath`：
+
+```json
+{
+  "adbPath": "C:\\dev\\adb\\platform-tools\\adb.exe"
+}
+```
+
+若 ADB 由 wrapper / package runner 啟動，優先使用 list 型別的
+`adbCommand`，每個項目都是一個固定 argument：
+
+```json
+{
+  "adbCommand": ["npx", "adb-qr"]
+}
+```
+
+`adbCommand` 會覆蓋 `adbPath`。舊設定仍可兼容 command string：
+
+```json
+{
+  "adbPath": "npx adb-qr"
+}
+```
+
+程式不會使用 `shell=True`；含空格的 executable 應加引號，例如
+`"C:\\Program Files\\Android\\adb.exe" -H 127.0.0.1`。
+
 Daemon 預設只綁定 `127.0.0.1:18100`。
 
 一般 CLI 指令若遇到 `WinError 10061`，會自動啟動本機 Daemon、等待
