@@ -9,7 +9,12 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .config import DEFAULT_CONFIG, load_config
+from .config import (
+    ConfigNotFoundError,
+    create_user_config,
+    load_config,
+    resolve_config_path,
+)
 from .controller import Controller
 from .daemon import (
     DaemonStartError,
@@ -27,7 +32,13 @@ def main() -> None:
         sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="airthumb")
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--config", default=DEFAULT_CONFIG)
+    common.add_argument(
+        "--config",
+        help=(
+            "config path; otherwise AIRTHUMB_CONFIG, current directory, "
+            "then the per-user AirThumb config"
+        ),
+    )
     common.add_argument("--device")
     common.add_argument("--url", default=os.environ.get("AIRTHUMB_URL"))
     common.add_argument("--token", default=os.environ.get("AIRTHUMB_TOKEN"))
@@ -50,6 +61,7 @@ def main() -> None:
         "recipes",
         "shutdown",
         "start",
+        "init-config",
         "openapi",
     ):
         subparsers.add_parser(command, parents=[common])
@@ -59,6 +71,17 @@ def main() -> None:
 
     schema_parser = subparsers.add_parser("schema", parents=[common])
     schema_parser.add_argument("name")
+
+    init_parser = subparsers.choices["init-config"]
+    init_parser.add_argument(
+        "--source",
+        help="source JSON config; defaults to ./airthumb.json",
+    )
+    init_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="replace an existing per-user config",
+    )
 
     for command in ("tap", "replace", "type"):
         command_parser = subparsers.add_parser(command, parents=[common])
@@ -113,8 +136,36 @@ def main() -> None:
     recipe_parser.add_argument("--approve-payment", action="store_true")
     arguments = parser.parse_args()
 
-    config_path = str(Path(arguments.config).resolve())
-    config = load_config(config_path)
+    if arguments.command == "init-config":
+        try:
+            target = create_user_config(arguments.source, force=arguments.force)
+            print(
+                json.dumps(
+                    {
+                        "state": "created",
+                        "path": str(target),
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        except (ConfigNotFoundError, FileExistsError) as exc:
+            print(f"airthumb: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        return
+
+    if arguments.url and arguments.command not in {"serve", "start"}:
+        config = {
+            "daemon": {},
+        }
+        config_path = None
+    else:
+        try:
+            config_path_object = resolve_config_path(arguments.config)
+            config_path = str(config_path_object)
+            config = load_config(config_path_object)
+        except (ConfigNotFoundError, ValueError, OSError) as exc:
+            print(f"airthumb: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
     if arguments.command == "serve":
         daemon = config.get("daemon", {})
         host = str(daemon.get("host", "127.0.0.1"))
@@ -129,6 +180,8 @@ def main() -> None:
     token = arguments.token or config.get("daemon", {}).get("token")
     if arguments.command == "start":
         try:
+            if config_path is None:
+                raise DaemonStartError("Starting the daemon requires a config file")
             payload = start_daemon(
                 config_path,
                 config,

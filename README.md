@@ -37,6 +37,48 @@ python -m airthumb replace 8 "120" --device iphone
 python -m airthumb home --device android
 ```
 
+## 從其他目錄使用
+
+安裝一次後，客戶端不需要綁定在 AirThumb 原始碼目錄。設定探索順序是：
+
+1. `--config <path>`
+2. `AIRTHUMB_CONFIG`
+3. 當前目錄 `airthumb.json`
+4. 使用者目錄設定：
+   - Windows：`%APPDATA%\AirThumb\airthumb.json`
+   - Linux/macOS：`$XDG_CONFIG_HOME/AirThumb/airthumb.json`，未設定時使用
+     `~/.config/AirThumb/airthumb.json`
+
+把現有設定安裝到使用者目錄：
+
+```powershell
+airthumb init-config --source C:\dev\AI-TestKit\AirThumb\airthumb.json
+```
+
+之後可從任意目錄執行：
+
+```powershell
+cd C:\tmp
+airthumb status
+airthumb observe --device iphone
+```
+
+已有明確 Daemon URL 時，甚至不需要設定檔：
+
+```powershell
+airthumb status --url http://127.0.0.1:18100
+```
+
+也可使用環境變數：
+
+```powershell
+$env:AIRTHUMB_URL = "http://127.0.0.1:18100"
+airthumb status
+```
+
+`--url` / `AIRTHUMB_URL` 適合純 client。`serve`、`start` 與自動啟動仍需要
+找到裝置設定，因為它們必須知道 WDA/ADB 連線資料。
+
 Daemon 預設只綁定 `127.0.0.1:18100`。
 
 一般 CLI 指令若遇到 `WinError 10061`，會自動啟動本機 Daemon、等待
