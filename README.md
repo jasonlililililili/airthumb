@@ -221,8 +221,8 @@ completion 會同時註冊：
 airthumb completion powershell --uninstall --profile "$PROFILE"
 ```
 
-安裝器只修改指定的 profile，並將完成腳本保存在
-`%APPDATA%\AirThumb\completion.ps1`。
+安裝器只修改指定的 profile，並將完成腳本內嵌在 marker block 內；不依賴額外
+腳本檔案，因此兼容 Windows Store Python 的 AppData virtualization。
 
 若不希望 CLI 自動啟動，可加入 `--no-auto-start`；亦可在
 `daemon.autoStart` 設為 `false`。

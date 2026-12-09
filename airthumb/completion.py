@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .api_spec import OPERATIONS, SCHEMAS
-from .config import load_config, resolve_config_path, user_config_path
+from .config import load_config, resolve_config_path
 from .recipes import list_recipes
 
 
@@ -199,24 +199,16 @@ Register-ArgumentCompleter -Native -CommandName python, python.exe, python3, py 
 """
 
 
-def completion_script_path() -> Path:
-    return user_config_path().parent / "completion.ps1"
-
-
 def install_powershell_completion(
     profile: str | Path,
-    script_path: str | Path | None = None,
+    _script_path: str | Path | None = None,
 ) -> dict[str, str]:
     profile_path = Path(profile).expanduser().resolve()
-    script = Path(script_path).expanduser().resolve() if script_path else completion_script_path()
-    script.parent.mkdir(parents=True, exist_ok=True)
-    script.write_text(powershell_completion_script(), encoding="utf-8")
-
     profile_path.parent.mkdir(parents=True, exist_ok=True)
-    existing = profile_path.read_text(encoding="utf-8") if profile_path.exists() else ""
+    existing, profile_encoding = _read_profile(profile_path)
     block = (
         f"{POWERSHELL_MARKER_START}\n"
-        f". '{str(script).replace(chr(39), chr(39) * 2)}'\n"
+        f"{powershell_completion_script().rstrip()}\n"
         f"{POWERSHELL_MARKER_END}\n"
     )
     start = existing.find(POWERSHELL_MARKER_START)
@@ -231,15 +223,15 @@ def install_powershell_completion(
         existing = existing.rstrip() + "\n\n" + block
     else:
         existing = block
-    profile_path.write_text(existing, encoding="utf-8")
-    return {"script": str(script), "profile": str(profile_path)}
+    _write_profile(profile_path, existing, profile_encoding)
+    return {"profile": str(profile_path), "mode": "embedded"}
 
 
 def uninstall_powershell_completion(profile: str | Path) -> dict[str, str]:
     profile_path = Path(profile).expanduser().resolve()
     if not profile_path.exists():
         return {"profile": str(profile_path), "state": "not-installed"}
-    existing = profile_path.read_text(encoding="utf-8")
+    existing, profile_encoding = _read_profile(profile_path)
     pattern = re.compile(
         rf"{re.escape(POWERSHELL_MARKER_START)}.*?"
         rf"{re.escape(POWERSHELL_MARKER_END)}\n?",
@@ -247,11 +239,44 @@ def uninstall_powershell_completion(profile: str | Path) -> dict[str, str]:
     )
     updated, count = pattern.subn("", existing)
     if count:
-        profile_path.write_text(updated.rstrip() + "\n", encoding="utf-8")
+        _write_profile(
+            profile_path,
+            updated.rstrip() + "\n",
+            profile_encoding,
+        )
     return {
         "profile": str(profile_path),
         "state": "removed" if count else "not-installed",
     }
+
+
+def _read_profile(profile_path: Path) -> tuple[str, str]:
+    if not profile_path.exists():
+        return "", "utf-8"
+    raw = profile_path.read_bytes()
+    if raw.startswith(b"\xff\xfe"):
+        return raw[2:].decode("utf-16-le"), "utf-16-le"
+    if raw.startswith(b"\xfe\xff"):
+        return raw[2:].decode("utf-16-be"), "utf-16-be"
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig"), "utf-8-sig"
+    return raw.decode("utf-8"), "utf-8"
+
+
+def _write_profile(
+    profile_path: Path,
+    content: str,
+    encoding: str,
+) -> None:
+    if encoding == "utf-16-le":
+        encoded = b"\xff\xfe" + content.encode("utf-16-le")
+    elif encoding == "utf-16-be":
+        encoded = b"\xfe\xff" + content.encode("utf-16-be")
+    elif encoding == "utf-8-sig":
+        encoded = b"\xef\xbb\xbf" + content.encode("utf-8")
+    else:
+        encoded = content.encode("utf-8")
+    profile_path.write_bytes(encoded)
 
 
 def _completion_context() -> dict[str, Any]:
