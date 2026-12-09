@@ -194,7 +194,14 @@ class Controller:
             else:
                 raise DeviceError(f"Unsupported action: {operation}")
 
-        observation = self.observe(name) if payload.get("refresh", True) else None
+        observation = None
+        if payload.get("refresh", True):
+            operation = str(actions[-1].get("op") or "")
+            observation = (
+                self._observations.get(name)
+                if operation == "wait"
+                else self.observe(name)
+            )
         return {
             "device": name,
             "results": results,
@@ -232,7 +239,6 @@ class Controller:
     ) -> bytes:
         name = self._resolve_device_name(device_name)
         device = self._devices[name]
-        device.ensure_started()
         image = device.screenshot()
         if region is None and grid is None and max_edge is None:
             return image
@@ -277,7 +283,6 @@ class Controller:
         name = self._resolve_device_name(device_name)
         state = self._visual(name)
         device = self._devices[name]
-        device.ensure_started()
         return render_grid(
             device.screenshot(),
             region=state.region,
@@ -304,7 +309,10 @@ class Controller:
             payload.get("device") or recipe.get("device")
         )
         approved = payload.get("approvePayment") is True
+        refresh = payload.get("refresh", True) is not False
         results = []
+        observation = None
+        needs_refresh = False
 
         for index, step in enumerate(recipe["steps"], start=1):
             if not isinstance(step, dict):
@@ -313,6 +321,7 @@ class Controller:
             operation = str(step.get("op") or "")
             if operation == "assert":
                 observation = self.observe(device_name)
+                needs_refresh = False
                 if not self._matches(observation, step):
                     raise DeviceError(
                         f"Recipe assertion failed at step {index}: {step}"
@@ -329,7 +338,7 @@ class Controller:
             action_payload = {
                 "device": device_name,
                 "actions": [step],
-                "refresh": step.get("refresh", True),
+                "refresh": refresh and step.get("refresh", False) is True,
             }
             if self._observations.get(device_name):
                 action_payload["generation"] = self._observations[
@@ -337,12 +346,26 @@ class Controller:
                 ].generation
             result = self.perform_actions(action_payload)
             results.append({"step": index, **result})
+            if result.get("observation"):
+                observation = self._observations[device_name]
+                needs_refresh = False
+            elif operation == "wait":
+                observation = self._observations.get(device_name)
+                needs_refresh = False
+            else:
+                needs_refresh = True
 
-        return {
+        if refresh and needs_refresh:
+            observation = self.observe(device_name)
+
+        response = {
             "recipe": name,
             "device": device_name,
             "results": results,
         }
+        if observation is not None:
+            response["observation"] = observation.to_dict()
+        return response
 
     def close(self) -> None:
         for device in self._devices.values():

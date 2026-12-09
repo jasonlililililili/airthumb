@@ -161,6 +161,57 @@ class ControllerTests(unittest.TestCase):
 
         self.assertEqual([(amount.index, "120")], self.device.text)
 
+    def test_batch_wait_reuses_matching_observation_for_final_refresh(self):
+        with patch.object(
+            self.controller, "observe", wraps=self.controller.observe
+        ) as observe:
+            result = self.controller.perform_actions(
+                {
+                    "actions": [
+                        {"op": "wait", "contains": "Continue", "timeoutMs": 100}
+                    ]
+                }
+            )
+
+        self.assertEqual(1, observe.call_count)
+        self.assertIsNotNone(result["observation"])
+
+    def test_recipe_without_explicit_refresh_observes_only_at_end(self):
+        recipe = {
+            "steps": [
+                {"op": "home"},
+                {"op": "back"},
+            ]
+        }
+        with (
+            patch("airthumb.controller.load_recipe", return_value=recipe),
+            patch.object(
+                self.controller, "observe", wraps=self.controller.observe
+            ) as observe,
+        ):
+            result = self.controller.run_recipe("two-steps", {})
+
+        self.assertEqual(1, observe.call_count)
+        self.assertIsNotNone(result["observation"])
+        self.assertTrue(
+            all(step["observation"] is None for step in result["results"])
+        )
+
+    def test_recipe_refresh_false_does_not_refresh_after_actions(self):
+        recipe = {"steps": [{"op": "home", "refresh": True}]}
+        with (
+            patch("airthumb.controller.load_recipe", return_value=recipe),
+            patch.object(
+                self.controller, "observe", wraps=self.controller.observe
+            ) as observe,
+        ):
+            result = self.controller.run_recipe(
+                "no-refresh", {"refresh": False}
+            )
+
+        self.assertEqual(0, observe.call_count)
+        self.assertNotIn("observation", result)
+
 
 if __name__ == "__main__":
     unittest.main()

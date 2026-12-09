@@ -15,20 +15,29 @@ from .config import (
     load_config,
     resolve_config_path,
 )
-from .controller import Controller
 from .completion import (
     completion_candidates,
     install_powershell_completion,
     powershell_completion_script,
     uninstall_powershell_completion,
 )
-from .daemon import (
-    DaemonStartError,
-    daemon_url,
-    is_connection_refused,
-    start_daemon,
-)
-from .server import serve
+
+
+def _add_refresh_options(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--refresh",
+        dest="refresh",
+        action="store_true",
+        help="refresh the element map after the action or recipe",
+    )
+    group.add_argument(
+        "--no-refresh",
+        dest="refresh",
+        action="store_false",
+        help="keep the element map cached after the action or recipe",
+    )
+    parser.set_defaults(refresh=None)
 
 
 def main() -> None:
@@ -123,15 +132,18 @@ def main() -> None:
     for command in ("tap", "replace", "type"):
         command_parser = subparsers.add_parser(command, parents=[common])
         command_parser.add_argument("element", type=int)
+        _add_refresh_options(command_parser)
         if command in {"replace", "type"}:
             command_parser.add_argument("text")
 
     tap_point_parser = subparsers.add_parser("tap-point", parents=[common])
     tap_point_parser.add_argument("x", type=int)
     tap_point_parser.add_argument("y", type=int)
+    _add_refresh_options(tap_point_parser)
 
     tap_cell_parser = subparsers.add_parser("tap-cell", parents=[common])
     tap_cell_parser.add_argument("cell", type=int)
+    _add_refresh_options(tap_cell_parser)
 
     for command in ("visual-state", "visual-undo", "visual-reset"):
         visual_parser = subparsers.add_parser(command, parents=[common])
@@ -156,10 +168,12 @@ def main() -> None:
     visual_image_parser.add_argument("--max-edge", type=int, default=960)
 
     for command in ("home", "back"):
-        subparsers.add_parser(command, parents=[common])
+        command_parser = subparsers.add_parser(command, parents=[common])
+        _add_refresh_options(command_parser)
 
     swipe_parser = subparsers.add_parser("swipe", parents=[common])
     swipe_parser.add_argument("direction", choices=["up", "down", "left", "right"])
+    _add_refresh_options(swipe_parser)
 
     wait_parser = subparsers.add_parser("wait", parents=[common])
     wait_parser.add_argument("text")
@@ -167,10 +181,12 @@ def main() -> None:
 
     launch_parser = subparsers.add_parser("launch", parents=[common])
     launch_parser.add_argument("app")
+    _add_refresh_options(launch_parser)
 
     recipe_parser = subparsers.add_parser("recipe", parents=[common])
     recipe_parser.add_argument("name")
     recipe_parser.add_argument("--approve-payment", action="store_true")
+    _add_refresh_options(recipe_parser)
     arguments = parser.parse_args()
 
     if arguments.command == "_completion-data":
@@ -252,6 +268,9 @@ def main() -> None:
             print(f"airthumb: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
     if arguments.command == "serve":
+        from .controller import Controller
+        from .server import serve
+
         daemon = config.get("daemon", {})
         host = str(daemon.get("host", "127.0.0.1"))
         port = int(daemon.get("port", 18100))
@@ -261,9 +280,13 @@ def main() -> None:
         serve(controller, host, port, token=token)
         return
 
+    from .daemon import daemon_url
+
     base_url = arguments.url or daemon_url(config)
     token = arguments.token or config.get("daemon", {}).get("token")
     if arguments.command == "start":
+        from .daemon import DaemonStartError, start_daemon
+
         try:
             if config_path is None:
                 raise DaemonStartError("Starting the daemon requires a config file")
@@ -281,6 +304,8 @@ def main() -> None:
     try:
         payload = _run_command(base_url, token, arguments)
     except urllib.error.URLError as exc:
+        from .daemon import is_connection_refused
+
         auto_start_allowed = (
             not arguments.no_auto_start
             and arguments.command != "shutdown"
@@ -292,6 +317,8 @@ def main() -> None:
             print(f"airthumb: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
         try:
+            from .daemon import DaemonStartError, start_daemon
+
             started = start_daemon(config_path, config, token=token)
             payload = _run_command(base_url, token, arguments)
             if isinstance(payload, dict):
@@ -394,8 +421,9 @@ def _run_command(
                 query.append(f"grid={arguments.grid}")
             if arguments.region:
                 query.append(f"region={arguments.region}")
+        suffix = f"?{'&'.join(query)}" if query else ""
         content, content_type = _download(
-            base_url, token, f"{path}?{'&'.join(query)}"
+            base_url, token, f"{path}{suffix}"
         )
         output_path = Path(arguments.out).resolve()
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -406,19 +434,22 @@ def _run_command(
             "contentType": content_type,
         }
     if arguments.command == "recipe":
+        payload = {
+            "device": arguments.device,
+            "approvePayment": arguments.approve_payment,
+        }
+        if arguments.refresh is not None:
+            payload["refresh"] = arguments.refresh
         return _request(
             base_url,
             token,
             "POST",
             f"/v1/recipes/{arguments.name}",
-            {
-                "device": arguments.device,
-                "approvePayment": arguments.approve_payment,
-            },
+            payload,
         )
 
     action: dict[str, Any]
-    refresh = True
+    refresh = arguments.refresh
     if arguments.command in {"tap", "replace", "type"}:
         action = {"op": arguments.command, "id": arguments.element}
         if arguments.command in {"replace", "type"}:
@@ -428,10 +459,12 @@ def _run_command(
             "op": "tap",
             "point": [arguments.x, arguments.y],
         }
-        refresh = False
+        if refresh is None:
+            refresh = False
     elif arguments.command == "tap-cell":
         action = {"op": "tap", "visualCell": arguments.cell}
-        refresh = False
+        if refresh is None:
+            refresh = False
     elif arguments.command in {"home", "back"}:
         action = {"op": arguments.command}
     elif arguments.command == "swipe":
@@ -440,6 +473,8 @@ def _run_command(
         action = {"op": "launch", "app": arguments.app}
     else:
         raise ValueError(f"Unsupported command: {arguments.command}")
+    if refresh is None:
+        refresh = True
 
     return _request(
         base_url,

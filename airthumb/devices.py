@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -24,6 +25,11 @@ class DeviceAdapter:
     def __init__(self, name: str, config: dict[str, Any]):
         self.name = name
         self.config = config
+        self._viewport: tuple[int, int] | None = None
+        self._viewport_cached_at = 0.0
+        self._viewport_cache_ttl = max(
+            0.0, float(config.get("viewportCacheTtl", 2))
+        )
 
     def ensure_started(self) -> None:
         raise NotImplementedError
@@ -67,6 +73,37 @@ class DeviceAdapter:
     def close(self) -> None:
         return
 
+    def _cached_viewport(self) -> tuple[int, int] | None:
+        if (
+            self._viewport_cache_ttl > 0
+            and self._viewport is not None
+            and time.monotonic() - self._viewport_cached_at
+            <= self._viewport_cache_ttl
+        ):
+            return self._viewport
+        return None
+
+    def _cache_viewport(
+        self, viewport: tuple[int, int] | None
+    ) -> tuple[int, int] | None:
+        if viewport is not None:
+            self._viewport = viewport
+            self._viewport_cached_at = time.monotonic()
+        return viewport
+
+    def _invalidate_viewport(self) -> None:
+        self._viewport = None
+        self._viewport_cached_at = 0.0
+
+
+class _WDARequestError(DeviceError):
+    def __init__(self, status: int, message: str, method: str, path: str):
+        super().__init__(
+            f"WDA {method} {path} failed ({status}): {message}"
+        )
+        self.status = status
+        self.message = message
+
 
 class WDADevice(DeviceAdapter):
     platform = "ios"
@@ -90,7 +127,6 @@ class WDADevice(DeviceAdapter):
 
     def ensure_started(self) -> None:
         with self._lock:
-            self.status()
             if self._session_id:
                 return
             response = self._request(
@@ -126,30 +162,27 @@ class WDADevice(DeviceAdapter):
         return response
 
     def source(self) -> Any:
-        self.ensure_started()
-        return self._request(
-            "GET",
-            f"/session/{self._session_id}/source?format=json&scope=App",
+        return self._session_request(
+            "GET", "/source?format=json&scope=App"
         )
 
     def active_app(self) -> str:
-        self.ensure_started()
-        response = self._request(
-            "GET", f"/session/{self._session_id}/wda/activeAppInfo"
+        response = self._session_request(
+            "GET", "/wda/activeAppInfo"
         )
         value = response.get("value") or {}
         return str(value.get("bundleId") or value.get("name") or "")
 
     def viewport(self) -> tuple[int, int] | None:
-        self.ensure_started()
-        response = self._request(
-            "GET", f"/session/{self._session_id}/window/size"
-        )
+        cached = self._cached_viewport()
+        if cached is not None:
+            return cached
+        response = self._session_request("GET", "/window/size")
         value = response.get("value") or {}
         width = value.get("width")
         height = value.get("height")
         if isinstance(width, (int, float)) and isinstance(height, (int, float)):
-            return int(width), int(height)
+            return self._cache_viewport((int(width), int(height)))
         return None
 
     def screenshot(self) -> bytes:
@@ -157,8 +190,7 @@ class WDADevice(DeviceAdapter):
             frame = self._mjpeg.latest_frame()
             if frame:
                 return frame
-        self.ensure_started()
-        response = self._request("GET", f"/session/{self._session_id}/screenshot")
+        response = self._session_request("GET", "/screenshot")
         encoded = response.get("value")
         if not isinstance(encoded, str):
             raise DeviceError("WDA screenshot response did not contain base64 data")
@@ -168,10 +200,9 @@ class WDADevice(DeviceAdapter):
             raise DeviceError("WDA returned invalid screenshot data") from exc
 
     def tap(self, x: int, y: int) -> None:
-        self.ensure_started()
-        self._request(
+        self._session_request(
             "POST",
-            f"/session/{self._session_id}/wda/tap",
+            "/wda/tap",
             {"x": x, "y": y},
         )
 
@@ -179,33 +210,31 @@ class WDADevice(DeviceAdapter):
         self.clear_and_type(element, text)
 
     def clear_and_type(self, element: Element, text: str) -> None:
-        self.ensure_started()
         wda_element_id = self._find_element_id(element)
         if wda_element_id:
-            self._request(
+            self._session_request(
                 "POST",
-                f"/session/{self._session_id}/element/{wda_element_id}/clear",
+                f"/element/{wda_element_id}/clear",
             )
-            self._request(
+            self._session_request(
                 "POST",
-                f"/session/{self._session_id}/element/{wda_element_id}/value",
+                f"/element/{wda_element_id}/value",
                 {"value": [text]},
             )
             return
 
         x, y = element.center
         self.tap(x, y)
-        self._request(
+        self._session_request(
             "POST",
-            f"/session/{self._session_id}/wda/keys",
+            "/wda/keys",
             {"value": list(text)},
         )
 
     def swipe(self, start: tuple[int, int], end: tuple[int, int]) -> None:
-        self.ensure_started()
-        self._request(
+        self._session_request(
             "POST",
-            f"/session/{self._session_id}/wda/dragfromtoforduration",
+            "/wda/dragfromtoforduration",
             {
                 "fromX": start[0],
                 "fromY": start[1],
@@ -216,10 +245,9 @@ class WDADevice(DeviceAdapter):
         )
 
     def home(self) -> None:
-        self.ensure_started()
-        self._request(
+        self._session_request(
             "POST",
-            f"/session/{self._session_id}/wda/pressButton",
+            "/wda/pressButton",
             {"name": "home"},
         )
 
@@ -229,10 +257,9 @@ class WDADevice(DeviceAdapter):
         self.swipe((5, y), (130, y))
 
     def launch(self, bundle_or_package: str) -> None:
-        self.ensure_started()
-        self._request(
+        self._session_request(
             "POST",
-            f"/session/{self._session_id}/wda/apps/launch",
+            "/wda/apps/launch",
             {"bundleId": bundle_or_package},
         )
 
@@ -246,6 +273,7 @@ class WDADevice(DeviceAdapter):
                 except DeviceError:
                     pass
                 self._session_id = None
+            self._invalidate_viewport()
             if self._mjpeg:
                 self._mjpeg.close()
             self._disconnect()
@@ -255,6 +283,7 @@ class WDADevice(DeviceAdapter):
         return self._session_id
 
     def _find_element_id(self, element: Element) -> str | None:
+        self.ensure_started()
         selectors = [element.name, element.label]
         for selector in selectors:
             if not selector:
@@ -264,9 +293,9 @@ class WDADevice(DeviceAdapter):
                 ("predicate string", f'label == "{selector}"'),
             ):
                 try:
-                    response = self._request(
+                    response = self._session_request(
                         "POST",
-                        f"/session/{self._session_id}/element",
+                        "/element",
                         {"using": using, "value": value},
                     )
                 except DeviceError:
@@ -282,13 +311,47 @@ class WDADevice(DeviceAdapter):
         return None
 
     def _apply_session_settings(self) -> None:
-        snapshot_max_depth = self.config.get("snapshotMaxDepth")
-        if snapshot_max_depth is None:
-            return
+        snapshot_max_depth = int(
+            self.config.get("snapshotMaxDepth", 20)
+        )
         self._request(
             "POST",
             f"/session/{self._session_id}/appium/settings",
-            {"settings": {"snapshotMaxDepth": int(snapshot_max_depth)}},
+            {"settings": {"snapshotMaxDepth": snapshot_max_depth}},
+        )
+
+    def _session_request(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+    ) -> dict:
+        for attempt in range(2):
+            self.ensure_started()
+            session_id = self._session_id
+            try:
+                return self._request(
+                    method, f"/session/{session_id}{path}", body
+                )
+            except _WDARequestError as exc:
+                if attempt == 0 and self._is_invalid_session(exc):
+                    with self._lock:
+                        if self._session_id == session_id:
+                            self._session_id = None
+                            self._invalidate_viewport()
+                    continue
+                raise
+        raise DeviceError(f"WDA request failed for {method} {path}")
+
+    @staticmethod
+    def _is_invalid_session(error: _WDARequestError) -> bool:
+        if error.status != 404:
+            return False
+        message = error.message.casefold()
+        return "session" in message and (
+            "does not exist" in message
+            or "invalid" in message
+            or "not found" in message
         )
 
     def _request(
@@ -315,8 +378,8 @@ class WDADevice(DeviceAdapter):
                             if isinstance(value, dict)
                             else str(value)
                         )
-                        raise DeviceError(
-                            f"WDA {method} {path} failed ({response.status}): {message}"
+                        raise _WDARequestError(
+                            response.status, str(message), method, path
                         )
                     return decoded
                 except DeviceError:
@@ -357,11 +420,22 @@ class ADBDevice(DeviceAdapter):
         self.serial = str(config["serial"])
         self.timeout = float(config.get("timeout", 20))
         self._lock = threading.RLock()
+        self._ready_until = 0.0
+        self._readiness_cache_ttl = max(
+            0.0, float(config.get("readinessCacheTtl", 2))
+        )
 
     def ensure_started(self) -> None:
-        output = self._run("devices", "-l", check_adb_prefix=False)
-        if self.serial not in output:
-            raise DeviceError(f"ADB device is not connected: {self.serial}")
+        with self._lock:
+            if (
+                self._readiness_cache_ttl > 0
+                and time.monotonic() < self._ready_until
+            ):
+                return
+            output = self._run("devices", "-l", check_adb_prefix=False)
+            if self.serial not in output:
+                raise DeviceError(f"ADB device is not connected: {self.serial}")
+            self._ready_until = time.monotonic() + self._readiness_cache_ttl
 
     def status(self) -> dict:
         self.ensure_started()
@@ -405,13 +479,19 @@ class ADBDevice(DeviceAdapter):
         return match.group(1) if match else ""
 
     def viewport(self) -> tuple[int, int] | None:
+        cached = self._cached_viewport()
+        if cached is not None:
+            return cached
         output = self._run("shell", "wm", "size")
         match = re.search(r"(\d+)x(\d+)", output)
         if not match:
             return None
-        return int(match.group(1)), int(match.group(2))
+        return self._cache_viewport(
+            (int(match.group(1)), int(match.group(2)))
+        )
 
     def screenshot(self) -> bytes:
+        self.ensure_started()
         command = [
             *self._adb_command,
             "-s",
@@ -493,8 +573,12 @@ class ADBDevice(DeviceAdapter):
                     timeout=self.timeout,
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
+                self._ready_until = 0.0
+                self._invalidate_viewport()
                 raise DeviceError(f"ADB command failed: {' '.join(command)}: {exc}") from exc
         if result.returncode != 0:
+            self._ready_until = 0.0
+            self._invalidate_viewport()
             stderr = result.stderr.decode("utf-8", errors="replace").strip()
             raise DeviceError(
                 f"ADB command failed ({result.returncode}): {stderr or 'unknown error'}"

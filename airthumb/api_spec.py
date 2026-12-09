@@ -307,7 +307,7 @@ SCHEMAS: dict[str, dict[str, Any]] = {
             "refresh": {
                 "type": "boolean",
                 "default": True,
-                "description": "Refresh UI after the full batch.",
+                "description": "Refresh UI once after the full batch. Set false to keep the element cache.",
             },
             "actions": {
                 "type": "array",
@@ -377,6 +377,11 @@ SCHEMAS: dict[str, dict[str, Any]] = {
                 "default": False,
                 "description": "Does not simulate authentication. Explicitly authorizes a recipe's guarded payment step.",
             },
+            "refresh": {
+                "type": "boolean",
+                "default": True,
+                "description": "Refresh once after the recipe unless a step explicitly needs a fresh screen first.",
+            },
         },
         "additionalProperties": False,
     },
@@ -395,6 +400,12 @@ SCHEMAS: dict[str, dict[str, Any]] = {
             "recipe": {"type": "string"},
             "device": {"type": "string"},
             "results": {"type": "array", "items": {"type": "object"}},
+            "observation": {
+                "anyOf": [
+                    {"$ref": "#/components/schemas/Observation"},
+                    {"type": "null"},
+                ]
+            },
         },
         "additionalProperties": False,
     },

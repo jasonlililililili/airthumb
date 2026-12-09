@@ -5,14 +5,14 @@
   },
   "defaultDevice": "iphone",
   "maxElements": 100,
-  "snapshotMaxDepth": 25,
+  "snapshotMaxDepth": 20,
   "recipeDirectory": "recipes",
   "devices": {
     "iphone": {
       "type": "wda",
       "baseUrl": "http://192.0.2.10:8100",
       "mjpegUrl": "http://192.0.2.10:9100",
-      "snapshotMaxDepth": 25,
+      "snapshotMaxDepth": 20,
       "bundleId": "com.example.app"
     },
     "android": {

@@ -1,6 +1,6 @@
 {
   "id": "return-home",
-  "description": "Return the selected device to its home screen and refresh the element map.",
+  "description": "Return the selected device to its home screen and refresh the element map once.",
   "steps": [
     {
       "op": "home",

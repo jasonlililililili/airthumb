@@ -63,6 +63,8 @@ COMMAND_OPTIONS: dict[str, list[tuple[str, str]]] = {
     ],
     "recipe": [
         ("--approve-payment", "Explicitly approve a guarded payment recipe."),
+        ("--refresh", "Refresh the element map after the recipe."),
+        ("--no-refresh", "Keep the element map cached after the recipe."),
     ],
     "wait": [("--timeout-ms", "Wait timeout in milliseconds.")],
     "visual-reset": [("--grid", "Grid size from 2 to 5.")],
@@ -76,6 +78,23 @@ COMMAND_OPTIONS: dict[str, list[tuple[str, str]]] = {
         ("--out", "Local screenshot output file."),
         ("--max-edge", "Maximum output image edge."),
     ],
+    **{
+        command: [
+            ("--refresh", "Refresh the element map after the action."),
+            ("--no-refresh", "Keep the element map cached after the action."),
+        ]
+        for command in (
+            "tap",
+            "tap-point",
+            "tap-cell",
+            "type",
+            "replace",
+            "home",
+            "back",
+            "swipe",
+            "launch",
+        )
+    },
 }
 
 VALUE_OPTIONS = {

@@ -60,6 +60,21 @@ class VisualGridTests(unittest.TestCase):
         with self.assertRaises(DeviceError):
             parse_region("0,0,2,1")
 
+    def test_cached_jpeg_is_returned_unchanged_when_it_needs_no_resize(self):
+        source = BytesIO()
+        Image.new("RGB", (120, 180), (30, 80, 120)).save(
+            source, "JPEG"
+        )
+        original = source.getvalue()
+
+        rendered = render_grid(
+            original,
+            grid=None,
+            max_edge=960,
+        )
+
+        self.assertIs(original, rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

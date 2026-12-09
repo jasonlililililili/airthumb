@@ -83,7 +83,7 @@ def render_grid(
     source: bytes,
     region: Region = (0.0, 0.0, 1.0, 1.0),
     grid: int | None = 3,
-    max_edge: int = 960,
+    max_edge: int | None = 960,
     jpeg_quality: int = 78,
 ) -> bytes:
     x, y, width, height = _normalized_region(region)
@@ -91,6 +91,12 @@ def render_grid(
         grid = _grid_size(grid)
     if not isinstance(source, bytes) or not source:
         raise DeviceError("Cannot render an empty screenshot")
+    if grid is None and (x, y, width, height) == (0.0, 0.0, 1.0, 1.0):
+        jpeg_size = _jpeg_size(source)
+        if jpeg_size and (
+            max_edge is None or max(jpeg_size) <= max_edge
+        ):
+            return source
 
     try:
         with Image.open(BytesIO(source)) as opened:
@@ -105,7 +111,11 @@ def render_grid(
     bottom = min(image_height, max(top + 1, round((y + height) * image_height)))
     image = image.crop((left, top, right, bottom))
 
-    scale = min(1.0, max_edge / max(image.width, image.height))
+    scale = (
+        1.0
+        if max_edge is None
+        else min(1.0, max_edge / max(image.width, image.height))
+    )
     if scale < 1:
         image = image.resize(
             (
@@ -194,3 +204,57 @@ def _cell_number(cell: int, grid: int) -> int:
     if cell < 1 or cell > grid * grid:
         raise DeviceError(f"cell must be between 1 and {grid * grid}")
     return int(cell)
+
+
+def _jpeg_size(source: bytes) -> tuple[int, int] | None:
+    if len(source) < 4 or not source.startswith(b"\xff\xd8"):
+        return None
+
+    start_of_frame_markers = {
+        0xC0,
+        0xC1,
+        0xC2,
+        0xC3,
+        0xC5,
+        0xC6,
+        0xC7,
+        0xC9,
+        0xCA,
+        0xCB,
+        0xCD,
+        0xCE,
+        0xCF,
+    }
+    offset = 2
+    while offset < len(source):
+        marker_start = source.find(b"\xff", offset)
+        if marker_start == -1 or marker_start + 1 >= len(source):
+            return None
+        offset = marker_start + 1
+        while offset < len(source) and source[offset] == 0xFF:
+            offset += 1
+        if offset >= len(source):
+            return None
+        marker = source[offset]
+        offset += 1
+        if marker in {0x01, 0xD8, 0xD9} or 0xD0 <= marker <= 0xD7:
+            continue
+        if marker == 0xDA:
+            return None
+        if offset + 2 > len(source):
+            return None
+        segment_length = int.from_bytes(source[offset : offset + 2], "big")
+        if segment_length < 2 or offset + segment_length > len(source):
+            return None
+        if marker in start_of_frame_markers:
+            if segment_length < 7:
+                return None
+            height = int.from_bytes(
+                source[offset + 3 : offset + 5], "big"
+            )
+            width = int.from_bytes(
+                source[offset + 5 : offset + 7], "big"
+            )
+            return width, height
+        offset += segment_length
+    return None

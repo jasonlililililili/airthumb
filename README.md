@@ -318,7 +318,7 @@ python -m pip install -e .
       "type": "wda",
       "baseUrl": "http://192.0.2.10:8100",
       "mjpegUrl": "http://192.0.2.10:9100",
-      "snapshotMaxDepth": 25
+      "snapshotMaxDepth": 20
     },
     "android": {
       "type": "adb",
@@ -331,6 +331,10 @@ python -m pip install -e .
 
 `mjpegUrl` 可省略。沒有可用的 MJPEG server 時，AirThumb 會回退至 WDA
 `/screenshot`，不影響 UI Tree 操作。
+
+iPhone 的 `snapshotMaxDepth` 未設定時預設為 20。它比 25 明顯縮短 WDA
+source 擷取時間，但可能不包含非常深層的 StaticText；若 automation 依賴
+深層元素，請為該裝置明確設定 25。
 
 如需增加本機存取權杖，可在 `daemon.token` 設定字串；CLI 可用
 `--token` 或 `AIRTHUMB_TOKEN` 傳入。
@@ -364,6 +368,16 @@ CLI 顯示編號和文字；`--json` 才包含 bounds、center 與 selector 資�
 - `tap-point <x> <y>`
 - `tap-cell <1-9>`
 
+這些普通 action 預設沿用自動 refresh 行為。可加 `--no-refresh`，在已知後續
+畫面不需要立即驗證或即將執行批次時避免一次完整 observe；需要明確重新擷取
+時則可加 `--refresh`：
+
+```powershell
+python -m airthumb replace 8 "120" --device iphone --no-refresh
+python -m airthumb tap 9 --device iphone --no-refresh
+python -m airthumb observe --device iphone
+```
+
 動作批次可直接使用 HTTP API：
 
 ```json
@@ -382,7 +396,8 @@ CLI 顯示編號和文字；`--json` 才包含 bounds、center 與 selector 資�
 ```
 
 設定 `refresh: false` 會保留現有元素快取，避免一次 tap 後再次擷取完整
-`/source`。完成批次並進入新頁面後，再呼叫一次 `observe`。
+`/source`。批次只會在全部 action 結束後最多 refresh 一次；完成並進入新頁面
+後，也可以自行再呼叫一次 `observe`。
 
 ## 直接座標
 
@@ -409,6 +424,9 @@ python -m airthumb tap-point 196 426 --device iphone
 
 `point` 使用 WDA / ADB 的 viewport 座標，不是 Retina 截圖的像素座標。
 AirThumb 會檢查點是否在目前 viewport 內；若畫面沒有 UI Tree，這個操作也不會先執行 `/source`。
+
+viewport 資訊會短暫快取兩秒，以避免同一批操作重複查詢；裝置旋轉後最多等待
+此期限即會重新取得尺寸。
 
 ## 九宮格 Visual Fallback
 
@@ -492,6 +510,10 @@ Recipe 放在 `recipes/*.json`：
 python -m airthumb recipes
 python -m airthumb recipe return-home --device android
 ```
+
+Recipe 預設只在最後 refresh 一次；單一步驟若有明確 `"refresh": true`，仍可
+立即更新畫面後再執行後續步驟。CLI 可用 `--no-refresh` 完全保留最後的元素
+快取，API 的 recipe request 亦支援 `"refresh": false`。
 
 Selector 優先使用文字、accessibility label、resource ID、type 或 ancestor
 資訊，不建議保存絕對座標。
