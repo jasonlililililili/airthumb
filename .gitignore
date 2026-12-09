@@ -5,4 +5,9 @@ __pycache__/
 *.tmp.json
 *.log
 airthumb.json
+*-current.png
+airthumb-grid*.jpg
+airthumb-screen*.jpg
+screen.jpg
+visual*.jpg
 airthumb-daemon.log

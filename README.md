@@ -224,6 +224,41 @@ airthumb completion powershell --uninstall --profile "$PROFILE"
 安裝器只修改指定的 profile，並將完成腳本內嵌在 marker block 內；不依賴額外
 腳本檔案，因此兼容 Windows Store Python 的 AppData virtualization。
 
+## Copilot Agent Skill
+
+repository 內包含 AirThumb 的 agent skill：
+
+```text
+.github/skills/airthumb/SKILL.md
+```
+
+支援 repository skill discovery 的 Copilot agent 會在此 workspace 內直接
+發現它。若希望所有 repository/workspace 的 agent 都使用，可安裝成目前
+使用者的全域 skill：
+
+```powershell
+$skillDirectory = Join-Path $HOME ".copilot\skills\airthumb"
+New-Item -ItemType Directory -Path $skillDirectory -Force | Out-Null
+Copy-Item ".github\skills\airthumb\SKILL.md" `
+  (Join-Path $skillDirectory "SKILL.md") -Force
+```
+
+skill 會引導 agent：
+
+- 以 AirThumb 作為唯一手機控制 client
+- 優先使用 compact UI observation 與 element index
+- 只在 UI Tree 不足時使用九宮格 visual fallback
+- 不直接猜 Retina 截圖座標
+- 付款前要求明確使用者確認
+- 動作後以可觀察狀態驗證結果
+
+若 agent 平台需要額外的全域觸發 instruction，可加入：
+
+```text
+When a task requires mobile-device inspection or control, use the airthumb
+skill and prefer AirThumb over direct WDA or ADB commands.
+```
+
 若不希望 CLI 自動啟動，可加入 `--no-auto-start`；亦可在
 `daemon.autoStart` 設為 `false`。
 
