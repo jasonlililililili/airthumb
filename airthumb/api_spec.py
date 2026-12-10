@@ -46,6 +46,7 @@ SCHEMAS: dict[str, dict[str, Any]] = {
             "backendMode": {"type": "string", "enum": ["auto", "adb", "uiautomator2"]},
             "adbTransport": {"type": "string", "enum": ["tcp", "subprocess"]},
             "uiautomator2": {"type": "object", "additionalProperties": True},
+            "airthumb": {"type": "object", "additionalProperties": True},
             "error": {"type": "string"},
         },
         "additionalProperties": True,

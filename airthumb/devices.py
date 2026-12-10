@@ -478,6 +478,29 @@ class ADBDevice(DeviceAdapter):
         self._ua2_forwarded_local: str | None = None
         self._ua2_instrument_sock: Any = None
         self._ua2_instrument_proc: subprocess.Popen[bytes] | None = None
+        self._mjpeg_enabled = config.get("mjpegEnabled", True) is not False
+        configured_mjpeg_url = config.get("mjpegUrl")
+        self._configured_mjpeg_url = (
+            str(configured_mjpeg_url).strip()
+            if configured_mjpeg_url
+            else None
+        )
+        configured_mjpeg_port = config.get("uiautomator2MjpegPort")
+        self._ua2_mjpeg_port_override = (
+            int(configured_mjpeg_port)
+            if configured_mjpeg_port is not None
+            else None
+        )
+        self._mjpeg_max_age_ms = max(
+            100, int(config.get("mjpegMaxAgeMs", 3000))
+        )
+        self._mjpeg: MJPEGStream | None = (
+            MJPEGStream(self._configured_mjpeg_url)
+            if self._mjpeg_enabled and self._configured_mjpeg_url
+            else None
+        )
+        self._mjpeg_forwarded_local: str | None = None
+        self._mjpeg_device_port: int | None = None
         self._ua2_cooldown_until = 0.0
         self._ua2_last_error: str | None = None
         self._ua2_last_success_at = 0.0
@@ -516,6 +539,22 @@ class ADBDevice(DeviceAdapter):
             if self._ua2_cooldown_until > now
             else 0.0
         )
+        mjpeg_info: dict[str, Any]
+        if self._mjpeg is not None:
+            mjpeg_status = self._mjpeg.status()
+            mjpeg_info = {
+                "connected": mjpeg_status.connected,
+                "frames": mjpeg_status.frames,
+                "ageMs": mjpeg_status.age_ms,
+                "devicePort": self._mjpeg_device_port,
+            }
+        else:
+            mjpeg_info = {
+                "connected": False,
+                "frames": 0,
+                "ageMs": None,
+                "devicePort": self._mjpeg_device_port,
+            }
         return {
             "serial": self.serial,
             "manufacturer": manufacturer,
@@ -532,6 +571,9 @@ class ADBDevice(DeviceAdapter):
                 "consecutiveFailures": self._ua2_consecutive_failures,
                 "lastError": self._ua2_last_error,
                 "compatibilityWarning": self._ua2_compatibility_warning,
+            },
+            "airthumb": {
+                "mjpeg": mjpeg_info,
             },
         }
 
@@ -614,7 +656,13 @@ class ADBDevice(DeviceAdapter):
         )
 
     def screenshot(self) -> bytes:
+        if self._mjpeg is not None:
+            frame = self._mjpeg.latest_frame(max_age_ms=self._mjpeg_max_age_ms)
+            if frame:
+                return frame
         self.ensure_started()
+        if self._mjpeg is not None:
+            self._mjpeg.start()
         # Direct ADB TCP exec:screencap is >2x faster than UA2 base64 PNG over HTTP.
         if self._adb_host is not None and self._backend_mode != "uiautomator2":
             return self._adb_screenshot()
@@ -897,6 +945,7 @@ class ADBDevice(DeviceAdapter):
             self._ua2_last_error = None
             self._ua2_consecutive_failures = 0
             self._ua2_last_success_at = time.monotonic()
+            self._start_ua2_mjpeg(client)
             return client, initial_xml
 
     def _create_ua2_client(self, url: str) -> UA2Client:
@@ -935,6 +984,7 @@ class ADBDevice(DeviceAdapter):
             )
 
     def _teardown_ua2(self) -> None:
+        self._stop_ua2_mjpeg()
         if self._ua2 is not None:
             self._ua2.close()
             self._ua2 = None
@@ -943,8 +993,69 @@ class ADBDevice(DeviceAdapter):
             self._ua2_forwarded_local = None
         self._active_backend = "adb"
 
+    def _start_ua2_mjpeg(self, client: UA2Client) -> None:
+        if not self._mjpeg_enabled:
+            return
+        if self._configured_mjpeg_url and self._mjpeg is not None:
+            self._mjpeg.start()
+            return
+        if self._mjpeg is not None:
+            self._mjpeg.start()
+            return
+
+        device_port = self._discover_ua2_mjpeg_port(client)
+        if device_port is None:
+            return
+
+        forwarded_local: str | None = None
+        try:
+            local_port = self._forward_device_port(device_port)
+            forwarded_local = f"tcp:{local_port}"
+            stream = MJPEGStream(f"http://127.0.0.1:{local_port}")
+            stream.start()
+        except DeviceError:
+            if forwarded_local is not None:
+                self._remove_forward(forwarded_local)
+            return
+
+        self._mjpeg = stream
+        self._mjpeg_forwarded_local = forwarded_local
+        self._mjpeg_device_port = device_port
+
+    def _discover_ua2_mjpeg_port(self, client: UA2Client) -> int | None:
+        if self._ua2_mjpeg_port_override is not None:
+            return (
+                self._ua2_mjpeg_port_override
+                if 1 <= self._ua2_mjpeg_port_override <= 65535
+                else None
+            )
+        try:
+            settings = client.settings()
+        except DeviceError:
+            return None
+        port = settings.get("mjpegServerPort")
+        if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535:
+            return port
+        return None
+
+    def _stop_ua2_mjpeg(self) -> None:
+        if self._configured_mjpeg_url is not None:
+            if self._mjpeg is not None:
+                self._mjpeg.close()
+            return
+        if self._mjpeg is not None:
+            self._mjpeg.close()
+            self._mjpeg = None
+        if self._mjpeg_forwarded_local is not None:
+            self._remove_forward(self._mjpeg_forwarded_local)
+            self._mjpeg_forwarded_local = None
+        self._mjpeg_device_port = None
+
     def _forward_ua2_port(self) -> str:
-        remote = f"tcp:{self._ua2_device_port}"
+        return self._forward_device_port(self._ua2_device_port)
+
+    def _forward_device_port(self, device_port: int) -> str:
+        remote = f"tcp:{device_port}"
         if self._adb_host is not None:
             try:
                 port = self._adb_host.forward(self.serial, "tcp:0", remote)

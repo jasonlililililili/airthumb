@@ -353,6 +353,13 @@ Android 支援兩種低層加速選項（均無外部依賴，且不自動安裝
   比較一次，僅在 ADB 確實找到元素時才改用 ADB 結果並於 `status` 記錄
   `compatibilityWarning`。`observe` 與 `status` 的回傳均包含診斷用
   `backend` 欄位。
+- **Android MJPEG 自動串流**：當 UIAutomator2 握手成功時，AirThumb 會透過
+  `GET /session/{id}/appium/settings` 自動讀取裝置端的 `mjpegServerPort`
+  （預設 7810，亦可透過 `uiautomator2MjpegPort`、`mjpegUrl` 覆寫，或設
+  `mjpegEnabled: false` 停用），並透過 `adb forward` 接上背景 MJPEG 串流；
+  截圖時優先直接回傳最新快取 JPEG，若串流尚未就緒或畫面逾時則無縫回退至
+  ADB TCP `screencap`。可在 `airthumb status --json` 的
+  `devices.android.airthumb.mjpeg` 查看連線狀態、幀數與 `devicePort`。
 
 如需在 Android 裝置上明確授權安裝並啟動官方 UIAutomator2 server：
 

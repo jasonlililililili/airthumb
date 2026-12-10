@@ -85,6 +85,20 @@ class UA2Client:
             timeout=timeout if timeout is not None else self.probe_timeout,
         )
 
+    def settings(self, timeout: float | None = None) -> dict[str, Any]:
+        try:
+            response = self._session_request(
+                "GET",
+                "/appium/settings",
+                timeout=timeout if timeout is not None else self.probe_timeout,
+            )
+        except UA2RequestError as exc:
+            if exc.status in {404, 405, 501}:
+                return {}
+            raise
+        value = response.get("value")
+        return value if isinstance(value, dict) else {}
+
     def source(self, timeout: float | None = None) -> str:
         response = self._session_request("GET", "/source", timeout=timeout)
         value = response.get("value")

@@ -65,6 +65,12 @@ class _FakeUA2Server:
                 if self.path.endswith("/appium/device/current_package"):
                     self._send(200, {"value": "com.example.app"})
                     return
+                if self.path.endswith("/appium/settings"):
+                    self._send(
+                        200,
+                        {"value": getattr(outer, "settings_value", {})},
+                    )
+                    return
                 if self.path.endswith("/screenshot"):
                     self._send(
                         200,
@@ -343,6 +349,88 @@ class AndroidUA2IntegrationTests(unittest.TestCase):
             self.assertTrue(result["started"])
             self.assertTrue(result["sessionId"])
             controller.close()
+        finally:
+            server.close()
+
+    def test_ua2_discovers_mjpeg_port_from_settings_and_serves_cached_frame(self):
+        server = _FakeUA2Server()
+        server.settings_value = {"mjpegServerPort": 7810}
+        server.start()
+        try:
+            device = ADBDevice(
+                "android",
+                {
+                    "serial": "SER",
+                    "adbPath": "adb",
+                    "adbTransport": "subprocess",
+                    "backend": "auto",
+                    "uiautomator2Url": server.url,
+                },
+            )
+            fake_stream = unittest.mock.Mock()
+            fake_stream.latest_frame.return_value = b"\xff\xd8android-mjpeg\xff\xd9"
+            fake_stream.status.return_value = unittest.mock.Mock(
+                connected=True, frames=12, age_ms=15
+            )
+            with (
+                patch.object(device, "ensure_started"),
+                patch.object(
+                    device, "_forward_device_port", return_value="54321"
+                ) as forward_port,
+                patch.object(device, "_remove_forward") as remove_forward,
+                patch(
+                    "airthumb.devices.MJPEGStream", return_value=fake_stream
+                ) as mjpeg_cls,
+            ):
+                device.source()
+                forward_port.assert_called_once_with(7810)
+                mjpeg_cls.assert_called_once_with("http://127.0.0.1:54321")
+                fake_stream.start.assert_called_once()
+
+                frame = device.screenshot()
+                self.assertEqual(b"\xff\xd8android-mjpeg\xff\xd9", frame)
+
+                with patch.object(device, "_run", return_value=""):
+                    status = device.status()
+                self.assertEqual(
+                    {
+                        "connected": True,
+                        "frames": 12,
+                        "ageMs": 15,
+                        "devicePort": 7810,
+                    },
+                    status["airthumb"]["mjpeg"],
+                )
+
+                device.close()
+                fake_stream.close.assert_called_once()
+                remove_forward.assert_called_once_with("tcp:54321")
+        finally:
+            server.close()
+
+    def test_mjpeg_disabled_skips_auto_discovery(self):
+        server = _FakeUA2Server()
+        server.settings_value = {"mjpegServerPort": 7810}
+        server.start()
+        try:
+            device = ADBDevice(
+                "android",
+                {
+                    "serial": "SER",
+                    "adbPath": "adb",
+                    "adbTransport": "subprocess",
+                    "backend": "auto",
+                    "uiautomator2Url": server.url,
+                    "mjpegEnabled": False,
+                },
+            )
+            with (
+                patch.object(device, "ensure_started"),
+                patch.object(device, "_forward_device_port") as forward_port,
+            ):
+                device.source()
+                forward_port.assert_not_called()
+                device.close()
         finally:
             server.close()
 
