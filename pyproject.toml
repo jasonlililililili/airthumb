@@ -14,3 +14,6 @@ airthumb = "airthumb.cli:main"
 
 [tool.setuptools]
 packages = ["airthumb"]
+
+[tool.setuptools.package-data]
+airthumb = ["airthumb.schema.json"]

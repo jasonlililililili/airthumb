@@ -3,8 +3,17 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from .config import load_config_schema
+
+
+def _config_schema_component() -> dict[str, Any]:
+    schema = load_config_schema()
+    schema.pop("$schema", None)
+    return schema
+
 
 SCHEMAS: dict[str, dict[str, Any]] = {
+    "AirThumbConfig": _config_schema_component(),
     "DeviceListResponse": {
         "type": "object",
         "required": ["defaultDevice", "devices"],

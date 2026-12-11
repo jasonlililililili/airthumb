@@ -1,0 +1,11 @@
+{
+  "json.schemas": [
+    {
+      "fileMatch": [
+        "airthumb.json",
+        "airthumb.example.json"
+      ],
+      "url": "./airthumb/airthumb.schema.json"
+    }
+  ]
+}

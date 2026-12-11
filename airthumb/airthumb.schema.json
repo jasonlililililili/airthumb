@@ -1,0 +1,262 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AirThumb Configuration",
+  "description": "Configuration for the local AirThumb daemon and connected iOS (WDA) / Android (ADB / UIAutomator2) devices.",
+  "type": "object",
+  "required": [
+    "defaultDevice",
+    "devices"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Path to the bundled offline AirThumb JSON Schema (e.g. ./airthumb.schema.json or ./airthumb/airthumb.schema.json)."
+    },
+    "daemon": {
+      "type": "object",
+      "description": "Local AirThumb HTTP daemon settings.",
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "type": "string",
+          "default": "127.0.0.1",
+          "description": "Bind host for the local AirThumb daemon."
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 18100,
+          "description": "Bind TCP port for the local AirThumb daemon."
+        },
+        "token": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional Bearer token required on daemon HTTP requests."
+        },
+        "autoStart": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically start a detached local daemon when CLI requests receive connection refused."
+        }
+      }
+    },
+    "defaultDevice": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Name of the default device when --device is omitted. Must match a key under 'devices'."
+    },
+    "maxElements": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 100,
+      "description": "Maximum number of pruned UI elements returned by observe."
+    },
+    "snapshotMaxDepth": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 20,
+      "description": "Reference default WDA UI tree snapshot depth (configure per iOS device under devices.<name>.snapshotMaxDepth)."
+    },
+    "recipeDirectory": {
+      "type": "string",
+      "default": "recipes",
+      "description": "Directory containing deterministic JSON recipes (relative to this config file or absolute)."
+    },
+    "devices": {
+      "type": "object",
+      "minProperties": 1,
+      "description": "Named mobile devices controlled by AirThumb.",
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "title": "iOS WebDriverAgent Device",
+            "description": "iOS device controlled via WebDriverAgent (WDA) and optional MJPEG stream.",
+            "type": "object",
+            "required": [
+              "type",
+              "baseUrl"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "wda",
+                "description": "Select the iOS WebDriverAgent adapter."
+              },
+              "baseUrl": {
+                "type": "string",
+                "format": "uri",
+                "description": "WebDriverAgent base URL, for example http://192.0.2.10:8100."
+              },
+              "mjpegUrl": {
+                "type": "string",
+                "format": "uri",
+                "description": "Optional WebDriverAgent MJPEG stream URL, for example http://192.0.2.10:9100."
+              },
+              "snapshotMaxDepth": {
+                "type": "integer",
+                "minimum": 1,
+                "default": 20,
+                "description": "Maximum WDA accessibility tree depth. Default 20 balances latency and completeness; set 25 if deep StaticText elements are required."
+              },
+              "bundleId": {
+                "type": "string",
+                "description": "Optional default iOS app bundle ID used by launch actions when no app argument is passed."
+              },
+              "timeout": {
+                "type": "number",
+                "minimum": 1,
+                "default": 20,
+                "description": "HTTP timeout in seconds for WDA requests."
+              },
+              "viewportCacheTtl": {
+                "type": "number",
+                "minimum": 0,
+                "default": 2,
+                "description": "Seconds to cache device viewport dimensions before re-querying."
+              }
+            }
+          },
+          {
+            "title": "Android ADB / UIAutomator2 Device",
+            "description": "Android device controlled via ADB host TCP/subprocess with optional automatic UIAutomator2 capability upgrade and MJPEG streaming.",
+            "type": "object",
+            "required": [
+              "type",
+              "serial"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "adb",
+                "description": "Select the Android ADB / UIAutomator2 adapter."
+              },
+              "serial": {
+                "type": "string",
+                "minLength": 1,
+                "description": "ADB device serial, TCP address (host:port), or mDNS TLS serial."
+              },
+              "adbPath": {
+                "type": "string",
+                "default": "adb",
+                "description": "Path to the adb executable (or legacy command string). Ignored when adbCommand is set."
+              },
+              "adbCommand": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "Explicit argv list for launching ADB through a wrapper (e.g. [\"npx\", \"adb-qr\"]). Overrides adbPath."
+              },
+              "adbTransport": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "tcp",
+                  "subprocess"
+                ],
+                "default": "auto",
+                "description": "ADB host communication mode. 'auto' uses direct local TCP (port 5037) for standard adb and falls back to subprocess."
+              },
+              "adbHost": {
+                "type": "string",
+                "default": "127.0.0.1",
+                "description": "Local or remote ADB server host for direct TCP transport."
+              },
+              "adbPort": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "default": 5037,
+                "description": "ADB server TCP port for direct TCP transport."
+              },
+              "backend": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "adb",
+                  "uiautomator2"
+                ],
+                "default": "auto",
+                "description": "Android UI backend selection. 'auto' probes existing UIAutomator2 and falls back transparently to ADB; 'uiautomator2' requires UA2; 'adb' disables UA2."
+              },
+              "uiautomator2Url": {
+                "type": "string",
+                "format": "uri",
+                "description": "Optional explicit UIAutomator2 server base URL. When omitted, AirThumb forwards uiautomator2Port over ADB."
+              },
+              "uiautomator2Port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "default": 6790,
+                "description": "Device-side TCP port where Appium UIAutomator2 server listens."
+              },
+              "uiautomator2ProbeTimeout": {
+                "type": "number",
+                "minimum": 0.1,
+                "default": 1.0,
+                "description": "Timeout in seconds for initial UIAutomator2 /status health probe."
+              },
+              "uiautomator2RetryCooldown": {
+                "type": "number",
+                "minimum": 0,
+                "default": 45.0,
+                "description": "Cooldown seconds after a UIAutomator2 failure before 'auto' mode re-probes."
+              },
+              "mjpegEnabled": {
+                "type": "boolean",
+                "default": true,
+                "description": "Enable automatic discovery and attachment of the UIAutomator2 MJPEG screenshot stream."
+              },
+              "mjpegUrl": {
+                "type": "string",
+                "format": "uri",
+                "description": "Optional explicit MJPEG stream URL for Android screenshots."
+              },
+              "uiautomator2MjpegPort": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "description": "Optional override for the device-side UIAutomator2 MJPEG port (auto-discovered from UA2 /appium/settings when omitted)."
+              },
+              "mjpegMaxAgeMs": {
+                "type": "integer",
+                "minimum": 100,
+                "default": 3000,
+                "description": "Maximum age in milliseconds for returning a cached MJPEG frame before falling back to ADB screencap."
+              },
+              "readinessCacheTtl": {
+                "type": "number",
+                "minimum": 0,
+                "default": 2,
+                "description": "Seconds to cache ADB device-connected readiness checks."
+              },
+              "viewportCacheTtl": {
+                "type": "number",
+                "minimum": 0,
+                "default": 2,
+                "description": "Seconds to cache device viewport dimensions before re-querying."
+              },
+              "bundleId": {
+                "type": "string",
+                "description": "Optional default Android package name used by launch actions when no app argument is passed."
+              },
+              "timeout": {
+                "type": "number",
+                "minimum": 1,
+                "default": 20,
+                "description": "Timeout in seconds for ADB / UIAutomator2 operations."
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

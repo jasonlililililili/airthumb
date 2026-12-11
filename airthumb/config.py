@@ -3,11 +3,25 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
 
 DEFAULT_CONFIG = "airthumb.json"
+DEFAULT_CONFIG_SCHEMA = "airthumb.schema.json"
+
+
+def config_schema_bytes() -> bytes:
+    return (
+        resources.files("airthumb")
+        .joinpath(DEFAULT_CONFIG_SCHEMA)
+        .read_bytes()
+    )
+
+
+def load_config_schema() -> dict[str, Any]:
+    return json.loads(config_schema_bytes().decode("utf-8"))
 
 
 class ConfigNotFoundError(FileNotFoundError):
@@ -119,8 +133,19 @@ def create_user_config(
             shutil.copytree(source_recipe_directory, destination_recipe_directory)
             source_config["recipeDirectory"] = destination_recipe_directory.name
 
+    schema_target = target.parent / DEFAULT_CONFIG_SCHEMA
+    schema_target.write_bytes(config_schema_bytes())
+
+    ordered_config: dict[str, Any] = {
+        "$schema": f"./{DEFAULT_CONFIG_SCHEMA}",
+    }
+    for key, value in source_config.items():
+        if key == "$schema":
+            continue
+        ordered_config[key] = value
+
     target.write_text(
-        json.dumps(source_config, ensure_ascii=False, indent=2) + "\n",
+        json.dumps(ordered_config, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
     return target

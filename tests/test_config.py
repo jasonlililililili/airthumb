@@ -8,6 +8,7 @@ from unittest.mock import patch
 from airthumb.config import (
     ConfigNotFoundError,
     create_user_config,
+    load_config_schema,
     resolve_config_path,
 )
 
@@ -101,13 +102,46 @@ class ConfigDiscoveryTests(unittest.TestCase):
             self.assertEqual(target, created)
             self.assertEqual(
                 {
+                    "$schema": "./airthumb.schema.json",
                     "defaultDevice": "iphone",
                     "recipeDirectory": "recipes",
                 },
                 json.loads(target.read_text(encoding="utf-8")),
             )
             self.assertTrue(
+                (target.parent / "airthumb.schema.json").is_file()
+            )
+            self.assertTrue(
                 (target.parent / "recipes" / "home.json").is_file()
+            )
+
+    def test_bundled_config_schema_covers_example_config(self):
+        schema = load_config_schema()
+        example_path = (
+            Path(__file__).resolve().parent.parent / "airthumb.example.json"
+        )
+        example = json.loads(example_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            "http://json-schema.org/draft-07/schema#",
+            schema["$schema"],
+        )
+        self.assertTrue(
+            set(example.keys()).issubset(set(schema["properties"].keys()))
+        )
+
+        device_variants = {
+            variant["properties"]["type"]["const"]: variant
+            for variant in schema["properties"]["devices"][
+                "additionalProperties"
+            ]["oneOf"]
+        }
+        for device_config in example["devices"].values():
+            variant = device_variants[device_config["type"]]
+            self.assertTrue(
+                set(device_config.keys()).issubset(
+                    set(variant["properties"].keys())
+                )
             )
 
 

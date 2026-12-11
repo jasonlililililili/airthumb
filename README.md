@@ -373,6 +373,19 @@ python -m airthumb setup-ua2 --device android
 如需增加本機存取權杖，可在 `daemon.token` 設定字串；CLI 可用
 `--token` 或 `AIRTHUMB_TOKEN` 傳入。
 
+### 設定檔離線 JSON Schema（IntelliSense 自動補全）
+
+AirThumb 將對應版本的離線 Schema 隨套件打包於
+`airthumb/airthumb.schema.json`（不依賴線上 URL，避免版本漂移）：
+
+- 在本 repository 內編輯 `airthumb.json` 或 `airthumb.example.json` 時，
+  `.vscode/settings.json` 已自動綁定 Schema，直接按 `Ctrl + Space` 即可取得
+  欄位補全與說明。
+- 執行 `airthumb init-config` 時，會一併將對應版本的 `airthumb.schema.json`
+  複製至使用者設定目錄，並在 `airthumb.json` 自動填入
+  `"$schema": "./airthumb.schema.json"`，離線環境亦可補全與驗證。
+- 亦可隨時執行 `airthumb schema AirThumbConfig` 檢視目前安裝版本的設定 Schema。
+
 ## Observe 輸出
 
 `observe` 回傳短清單與每一項的中心座標快取：
